@@ -11,6 +11,7 @@ import os
 from urllib.parse import quote
 from pathlib import Path
 from dotenv import load_dotenv
+from fastapi import Depends
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
@@ -274,9 +275,6 @@ def chat(request: ChatRequest):
             status_code=502,
             detail="Invalid response from Llama."
         )
-
-
-
 
 @app.post("/auth/enable-supabase")
 def enable_supabase_access(
