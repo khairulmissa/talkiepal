@@ -181,4 +181,4 @@ TalkiePal was built by a team of two.
 
 **Muhammad Khairulmissa Miswany** ([@khairulmissa](https://github.com/khairulmissa)): UI/UX design for the whole app, the child app (levels, practice, special sounds and the 6 games), the speech service (faster-whisper and wav2vec2 scoring), AI-generated practice with Llama 3.2, the kids' progress page and the parent progress page.
 
-**[Teammate name]**: parent home page, therapist dashboard, parent–therapist video calls, PDF progress reports and the admin dashboard.
+**Umi Sofiyah**: parent home page, therapist dashboard, parent–therapist video calls, PDF progress reports and the admin dashboard.
