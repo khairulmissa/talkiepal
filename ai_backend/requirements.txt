@@ -1,0 +1,13 @@
+fastapi
+uvicorn[standard]
+pydantic
+python-multipart
+python-dotenv
+requests
+firebase-admin
+agora-token-builder
+numpy
+faster-whisper
+torch
+transformers
+cmudict
