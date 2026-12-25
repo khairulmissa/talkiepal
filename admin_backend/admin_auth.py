@@ -97,3 +97,60 @@ def require_admin(authorization: str = Header(default="")):
         )
 
     return admin_uid
+
+def validate_scheduled_admin(admin_uid: str):
+    """Revalidate the current authorization of a schedule creator."""
+
+    if (
+        not isinstance(admin_uid, str)
+        or not admin_uid.strip()
+        or "/" in admin_uid
+        or admin_uid in (".", "..")
+    ):
+        raise PermissionError("Invalid schedule creator")
+
+    # Check the current Firebase Authentication account.
+    try:
+        account = auth.get_user(admin_uid)
+
+    except auth.UserNotFoundError as exc:
+        raise PermissionError(
+            "Schedule creator no longer exists"
+        ) from exc
+
+    if account.disabled:
+        raise PermissionError(
+            "Schedule creator account is disabled"
+        )
+
+    claims = account.custom_claims or {}
+
+    if claims.get("admin") is not True:
+        raise PermissionError(
+            "Schedule creator no longer has admin permission"
+        )
+
+    # Check the current Firestore account.
+    user_doc = (
+        db.collection("users")
+        .document(admin_uid)
+        .get()
+    )
+
+    if not user_doc.exists:
+        raise PermissionError(
+            "Schedule creator profile not found"
+        )
+
+    user = user_doc.to_dict() or {}
+
+    if (
+        user.get("role") != "admin"
+        or user.get("isActive") is not True
+        or user.get("accountStatus") == "suspended"
+    ):
+        raise PermissionError(
+            "Schedule creator account is not active"
+        )
+
+    return admin_uid

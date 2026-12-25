@@ -1,23 +1,25 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import '../shared/assigned_homework_list.dart';
+import '../shared/homework_assignment_dialog.dart';
+import '../services/homework_catalog.dart';
+import '../services/study_content_service.dart';
 import 'package:http/http.dart' as http;
 import 'package:talkiepal/services/therapist_progress_pdf.dart';
+import 'package:talkiepal/services/report_period.dart';
 
 import 'therapist_ui.dart';
 import 'therapist_dashboard.dart';
 import 'therapist_parent_chat_screen.dart';
 import 'therapist_profile_screen.dart';
+import '../config/api_config.dart';
 
 class TalkiePalApiConfig {
-  // Pass --dart-define=TALKIEPAL_API_URL=https://your-deployed-api.example
-  // For Android Emulator use http://10.0.2.2:8000 instead.
-  static const String baseUrl = String.fromEnvironment(
-    'TALKIEPAL_API_URL',
-    defaultValue: 'http://192.168.0.139:8000',
-  );
+  static const String baseUrl = ApiConfig.baseUrl;
 }
 
 const _ink = TherapistColors.text;
@@ -38,7 +40,7 @@ String _date(dynamic value) {
 }
 
 String _age(Map<String, dynamic> child) {
-  final birth = child['birthDate'] ?? child['dob'];
+  final birth = child['dob'] ?? child['birthDate'] ?? child['dateOfBirth'];
   DateTime? date;
   if (birth is Timestamp) date = birth.toDate();
   if (birth is DateTime) date = birth;
@@ -51,14 +53,23 @@ String _age(Map<String, dynamic> child) {
   return child['age'] == null ? 'Not provided' : '${child['age']} years (registered)';
 }
 
+Uint8List? _legacyPhoto(Map<String, dynamic> child) {
+  final raw = child['photoBase64'] ?? child['base64Photo'];
+  if (raw is! String || raw.isEmpty) return null;
+  try {
+    return base64Decode(raw.contains(',') ? raw.split(',').last : raw);
+  } catch (_) {
+    return null;
+  }
+}
+
 void _message(BuildContext context, String message) {
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
 }
 
 class _TherapistParentPhoto extends StatefulWidget {
-  const _TherapistParentPhoto({required this.parentId, this.radius = 20});
+  const _TherapistParentPhoto({required this.parentId});
   final String parentId;
-  final double radius;
 
   @override
   State<_TherapistParentPhoto> createState() => _TherapistParentPhotoState();
@@ -106,7 +117,7 @@ class _TherapistParentPhotoState extends State<_TherapistParentPhoto> {
       builder: (context, snapshot) {
         final url = snapshot.data;
         return CircleAvatar(
-          radius: widget.radius,
+          radius: 20,
           backgroundColor: const Color(0xFFFFF0C5),
           backgroundImage: url == null ? null : NetworkImage(url),
           onBackgroundImageError: url == null ? null : (error, stack) {
@@ -120,7 +131,9 @@ class _TherapistParentPhotoState extends State<_TherapistParentPhoto> {
 }
 
 class _TherapistChildPhoto extends StatefulWidget {
-  const _TherapistChildPhoto({required this.parentId, required this.childId, this.radius = 28});
+  const _TherapistChildPhoto({required this.parentId, required this.childId, this.radius = 28, this.fallbackPhoto, this.photoVersion});
+  final Uint8List? fallbackPhoto;
+  final String? photoVersion;
   final String parentId;
   final String childId;
   final double radius;
@@ -141,7 +154,7 @@ class _TherapistChildPhotoState extends State<_TherapistChildPhoto> {
   @override
   void didUpdateWidget(covariant _TherapistChildPhoto oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.parentId != widget.parentId || oldWidget.childId != widget.childId) {
+    if (oldWidget.parentId != widget.parentId || oldWidget.childId != widget.childId || oldWidget.photoVersion != widget.photoVersion) {
       _photoUrl = _loadPhoto();
     }
   }
@@ -175,11 +188,12 @@ class _TherapistChildPhotoState extends State<_TherapistChildPhoto> {
         return CircleAvatar(
           radius: widget.radius,
           backgroundColor: const Color(0xFFF1E8F8),
-          backgroundImage: url == null ? null : NetworkImage(url),
-          onBackgroundImageError: url == null ? null : (error, stack) {
+          backgroundImage: url != null ? NetworkImage(url)
+              : widget.fallbackPhoto != null ? MemoryImage(widget.fallbackPhoto!) : null,
+          onBackgroundImageError: url == null && widget.fallbackPhoto == null ? null : (error, stack) {
             debugPrint('Child photo display failed: $error');
           },
-          child: url == null ? const Icon(Icons.person_outline_rounded, color: _purple) : null,
+          child: url == null && widget.fallbackPhoto == null ? const Icon(Icons.person_outline_rounded, color: _purple) : null,
         );
       },
     );
@@ -248,7 +262,10 @@ class _TherapistPatientsScreenState extends State<TherapistPatientsScreen> {
           }
           Navigator.pushReplacement(
             context,
-            MaterialPageRoute(builder: (_) => destination),
+            MaterialPageRoute(
+              settings: const RouteSettings(name: 'therapist_home'),
+              builder: (_) => destination,
+            ),
           );
         },
       ),
@@ -317,28 +334,15 @@ class _TherapistPatientsScreenState extends State<TherapistPatientsScreen> {
               return _notice('Unable to read therapist assignments. Check Firestore rules.\n${assignmentsSnapshot.error}');
             }
             if (!assignmentsSnapshot.hasData) return const Center(child: CircularProgressIndicator());
-            return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-              stream: FirebaseFirestore.instance.collection('chats')
-                  .where('therapistId', isEqualTo: uid).snapshots(),
-              builder: (context, chatsSnapshot) {
-                // Assignments are authoritative. Existing chats are a compatibility fallback.
-                final patients = <String, Map<String, dynamic>>{};
-                for (final doc in assignmentsSnapshot.data!.docs) {
-                  final data = doc.data();
-                  final parentId = _string(data['parentUid'] ?? data['parentId'], '');
-                  final childId = _string(data['childId'], '');
-                  if (parentId.isEmpty || childId.isEmpty) continue;
-                  patients['$parentId/$childId'] = {...data, 'parentId': parentId, 'childId': childId};
-                }
-                if (chatsSnapshot.hasData) {
-                  for (final doc in chatsSnapshot.data!.docs) {
-                    final data = doc.data();
-                    final parentId = _string(data['parentId'] ?? data['parentUid'], '');
-                    final childId = _string(data['childId'], '');
-                    if (parentId.isEmpty || childId.isEmpty) continue;
-                    patients.putIfAbsent('$parentId/$childId', () => data);
-                  }
-                }
+            final patients = <String, Map<String, dynamic>>{};
+            for (final doc in assignmentsSnapshot.data!.docs) {
+              final data = doc.data();
+              if (data['status'] != 'active') continue;
+              final parentId = _string(data['parentUid'], '');
+              final childId = _string(data['childId'], '');
+              if (parentId.isEmpty || childId.isEmpty) continue;
+              patients['$parentId/$childId'] = {...data, 'parentId': parentId, 'childId': childId};
+            }
                 final filtered = patients.values.toList();
                 if (filtered.isEmpty) {
                   return _notice('No patients found. Confirm the child is linked in therapist_assignments with therapistUid, parentUid and childId.');
@@ -358,8 +362,6 @@ class _TherapistPatientsScreenState extends State<TherapistPatientsScreen> {
                     );
                   },
                 );
-              },
-            );
           },
         )),
       ]),
@@ -393,12 +395,8 @@ class _PatientTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final parentName = fallbackParentName;
     return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-      stream: FirebaseFirestore.instance.collection('users').doc(parentId).snapshots(),
-      builder: (context, parentSnapshot) {
-        final parentData = parentSnapshot.data?.data() ?? <String, dynamic>{};
-        final parentName = _string(parentData['username'] ?? parentData['name'] ?? parentData['fullName'], fallbackParentName);
-        return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
       stream: FirebaseFirestore.instance
           .collection('users')
           .doc(parentId)
@@ -406,7 +404,19 @@ class _PatientTile extends StatelessWidget {
           .doc(childId)
           .snapshots(),
       builder: (context, childSnapshot) {
-        final child = childSnapshot.data?.data() ?? <String, dynamic>{};
+        // Do not show stale or unauthorized patients as clickable records.
+        if (childSnapshot.hasError) {
+          debugPrint('Patient profile access failed: ${childSnapshot.error}');
+          return const SizedBox.shrink();
+        }
+        if (!childSnapshot.hasData) return const SizedBox.shrink();
+        final child = childSnapshot.data!.data();
+        if (child == null) return const SizedBox.shrink();
+        final uid = FirebaseAuth.instance.currentUser?.uid;
+        if (uid == null || (child['primaryTherapistId'] != uid &&
+            child['assignedTherapistId'] != uid)) {
+          return const SizedBox.shrink();
+        }
         final name = _string(child['name'], fallbackChildName);
         if (search.isNotEmpty &&
             !name.toLowerCase().contains(search) &&
@@ -445,7 +455,8 @@ class _PatientTile extends StatelessWidget {
               child: TherapistCard(
                 child: Row(
                   children: [
-                    _TherapistChildPhoto(parentId: parentId, childId: childId),
+                    _TherapistChildPhoto(parentId: parentId, childId: childId,
+                        fallbackPhoto: _legacyPhoto(child), photoVersion: child['updatedAt']?.toString()),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
@@ -458,9 +469,6 @@ class _PatientTile extends StatelessWidget {
                           Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                             decoration: BoxDecoration(color: const Color(0xFFF4ECFA), borderRadius: BorderRadius.circular(20)),
                             child: Text('Speech focus: $concern', style: const TextStyle(fontSize: 11, color: _purple, fontWeight: FontWeight.w700))),
-                          if (childSnapshot.hasError)
-                            Text('Child profile access denied: ${childSnapshot.error}',
-                                style: const TextStyle(fontSize: 11, color: Colors.deepOrange)),
                         ],
                       ),
                     ),
@@ -471,8 +479,6 @@ class _PatientTile extends StatelessWidget {
             ),
           ),
         );
-      },
-    );
       },
     );
   }
@@ -506,95 +512,50 @@ class TherapistPatientDetailPage extends StatelessWidget {
   }
 
   Future<void> _assignModules(BuildContext context) async {
-    final selections = <String>{};
-    final instructions = TextEditingController();
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, update) => AlertDialog(
-          title: const Text('Assign practice modules'),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Select modules for the child:'),
-                  for (final sound in const ['R', 'S', 'L', 'TH', 'SH']) ...[
-                    Padding(
-                      padding: const EdgeInsets.only(top: 10, bottom: 4),
-                      child: Text('$sound sound', style: const TextStyle(fontWeight: FontWeight.w800)),
-                    ),
-                    for (var level = 1; level <= 3; level++)
-                      CheckboxListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        title: Text('Module $level'),
-                        value: selections.contains('$sound-$level'),
-                        onChanged: (checked) => update(() {
-                          if (checked == true) {
-                            selections.add('$sound-$level');
-                          } else {
-                            selections.remove('$sound-$level');
-                          }
-                        }),
-                      ),
-                  ],
-                  TextField(
-                    controller: instructions,
-                    maxLines: 2,
-                    decoration: const InputDecoration(labelText: 'Instructions (optional)'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
-            FilledButton(
-              onPressed: selections.isEmpty ? null : () => Navigator.pop(dialogContext, true),
-              child: const Text('Assign'),
-            ),
-          ],
-        ),
-      ),
-    );
-    final note = instructions.text.trim();
-    instructions.dispose();
-    if (confirmed != true || selections.isEmpty) return;
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) return;
     try {
-      final batch = FirebaseFirestore.instance.batch();
-      for (final selection in selections) {
-        final parts = selection.split('-');
-        final ref = _childRef.collection('moduleAssignments').doc('${uid}_${parts[0]}_${parts[1]}');
-        batch.set(ref, {
-          'therapistId': uid,
-          'parentId': parentId,
-          'childId': childId,
-          'sound': parts[0],
-          'module': int.parse(parts[1]),
-          'instructions': note,
-          'status': 'assigned',
-          'assignedAt': FieldValue.serverTimestamp(),
-        });
-      }
-      await batch.commit();
-      if (context.mounted) _message(context, '${selections.length} module(s) assigned.');
+      await StudyContentService.refreshMenus();
+      if (!context.mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
+      final draft = await showDialog<HomeworkDraft>(
+        context: context,
+        builder: (_) => HomeworkAssignmentDialog(activities: HomeworkCatalog.activities()),
+      );
+      if (draft == null || !context.mounted ||
+          FirebaseAuth.instance.currentUser?.uid != uid) return;
+      final activity = draft.activity;
+      final key = base64Url.encode(utf8.encode('${activity.level}|${HomeworkCatalog.normalizeTopic(activity.topic)}')).replaceAll('=', '');
+      final ref = _childRef.collection('moduleAssignments').doc('${uid}_v2_$key');
+      await ref.set({
+        'schemaVersion': 2,
+        'therapistId': uid,
+        'parentId': parentId,
+        'childId': childId,
+        'level': activity.level,
+        'topic': activity.topic,
+        'instructions': draft.instructions,
+        'dueAt': Timestamp.fromDate(draft.dueAt),
+        'requiredSessions': draft.requiredSessions,
+        'targetScore': draft.targetScore,
+        'status': 'assigned',
+        'assignedAt': FieldValue.serverTimestamp(),
+      });
+      if (context.mounted) _message(context, 'Homework assigned successfully.');
     } catch (error) {
-      if (context.mounted) _message(context, 'Unable to assign modules: $error');
+      if (context.mounted) _message(context, 'Unable to assign homework: $error');
     }
   }
 
   Future<void> _report(BuildContext context) async {
     try {
+      final period = await selectReportPeriod(context);
+      if (period == null || !context.mounted) return;
       await generateTherapistProgressPdf(
         parentId: parentId,
         childId: childId,
         fallbackChildName: childName,
         parentName: parentName,
+        period: period,
       );
     } catch (error) {
       if (context.mounted) _message(context, 'Unable to generate report: $error');
@@ -637,7 +598,8 @@ class TherapistPatientDetailPage extends StatelessWidget {
                   borderRadius: BorderRadius.circular(22),
                 ),
                 child: Row(children: [
-                  _TherapistChildPhoto(parentId: parentId, childId: childId, radius: 39),
+                  _TherapistChildPhoto(parentId: parentId, childId: childId, radius: 39,
+                      fallbackPhoto: _legacyPhoto(child), photoVersion: child['updatedAt']?.toString()),
                   const SizedBox(width: 16),
                   Expanded(child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -660,7 +622,7 @@ class TherapistPatientDetailPage extends StatelessWidget {
               ),
               const SizedBox(height: 14),
               _sectionWithIcon(Icons.badge_outlined, 'Child information', [
-                _detail('Date of birth', _date(child['birthDate'] ?? child['dob'])),
+                _detail('Date of birth', _date(child['dob'] ?? child['birthDate'] ?? child['dateOfBirth'])),
                 _detail('Registration date', _date(child['createdAt'])),
               ]),
               const SizedBox(height: 14),
@@ -730,7 +692,7 @@ class TherapistPatientDetailPage extends StatelessWidget {
                     final scores = docs.map((d) => d.data()['score']).whereType<num>().toList();
                     final average = scores.isEmpty
                         ? 'N/A'
-                        : '${(scores.fold<double>(0, (sum, value) => sum + value.toDouble()) / scores.length).toStringAsFixed(1)}/100';
+                        : '${(scores.fold<double>(0, (total, value) => total + value.toDouble()) / scores.length).toStringAsFixed(1)}/100';
                     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       Container(
                         padding: const EdgeInsets.all(12),
@@ -761,6 +723,15 @@ class TherapistPatientDetailPage extends StatelessWidget {
                 ),
               ]),
               const SizedBox(height: 14),
+              if (FirebaseAuth.instance.currentUser != null) ...[
+                _sectionWithIcon(Icons.menu_book_outlined, 'Assigned Homework', [
+                  AssignedHomeworkList(
+                    childRef: _childRef,
+                    therapistId: FirebaseAuth.instance.currentUser!.uid,
+                  ),
+                ]),
+                const SizedBox(height: 14),
+              ],
               _sectionWithIcon(Icons.assignment_outlined, 'Therapist actions', [
                 SizedBox(width: double.infinity, child: FilledButton.icon(
                   onPressed: () => _assignModules(context),
@@ -821,17 +792,6 @@ class TherapistPatientDetailPage extends StatelessWidget {
           ...children,
         ],
       ));
-
-  Widget _section(String title, List<Widget> children) => TherapistCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: _ink)),
-            const SizedBox(height: 12),
-            ...children,
-          ],
-        ),
-      );
 
   Widget _detail(String label, dynamic value) => Padding(
         padding: const EdgeInsets.only(bottom: 9),

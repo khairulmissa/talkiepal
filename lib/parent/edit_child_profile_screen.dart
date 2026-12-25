@@ -24,7 +24,8 @@ class _EditChildProfileScreenState extends State<EditChildProfileScreen> {
   static const cream = Color(0xFFFFFBF4);
   static const yellow = Color(0xFFFFEFA8);
   final formKey = GlobalKey<FormState>();
-  late final TextEditingController name, sound, concern, problem, goals, notes;
+  late final TextEditingController name, sound, concern, problem, goals, notes, otherConcern;
+  String? gender;
   Uint8List? photo;
   bool photoChanged = false;
   bool saving = false;
@@ -42,6 +43,8 @@ class _EditChildProfileScreenState extends State<EditChildProfileScreen> {
     concern = TextEditingController(text: value('speechConcern'));
     problem = TextEditingController(text: value('specificProblem'));
     notes = TextEditingController(text: value('notes'));
+    otherConcern = TextEditingController(text: value('otherConcern'));
+    gender = value('gender').isEmpty ? null : value('gender');
     final rawGoals = d['therapyGoals'];
     goals = TextEditingController(text: rawGoals is List ? rawGoals.join('\n') : '');
     final rawDob = d['dob'] ?? d['dateOfBirth'] ?? d['birthDate'];
@@ -70,7 +73,7 @@ class _EditChildProfileScreenState extends State<EditChildProfileScreen> {
 
   @override
   void dispose() {
-    for (final c in [name, sound, concern, problem, goals, notes]) { c.dispose(); }
+    for (final c in [name, sound, concern, problem, goals, notes, otherConcern]) { c.dispose(); }
     super.dispose();
   }
 
@@ -83,21 +86,26 @@ class _EditChildProfileScreenState extends State<EditChildProfileScreen> {
       if (picked == null) return;
       final bytes = await picked.readAsBytes();
       if (bytes.length > 2 * 1024 * 1024) {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Photo too large. Please choose a smaller image.')));
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Photo too large. Please choose a smaller image.')));
+        }
         return;
       }
       if (mounted) setState(() { photo = bytes; photoChanged = true; });
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not select photo: $e')));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not select photo: $e')));
+      }
     }
   }
 
   Future<void> pickDob() async {
     final now = DateTime.now();
     final date = await showDatePicker(
-      context: context, initialDate: dob ?? DateTime(now.year - 4),
+      context: context, initialDate: dob != null && !dob!.isBefore(DateTime(2000)) && !dob!.isAfter(now)
+          ? dob! : DateTime(now.year - 4),
       firstDate: DateTime(2000), lastDate: now,
     );
     if (date != null && mounted) setState(() => dob = date);
@@ -113,12 +121,21 @@ class _EditChildProfileScreenState extends State<EditChildProfileScreen> {
 
   Future<void> save() async {
     if (saving || !formKey.currentState!.validate()) return;
+    if (dob == null || age < 2 || age > 12) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('TalkiePal supports children aged 2 to 12.')),
+      );
+      return;
+    }
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) return;
     setState(() => saving = true);
     try {
       final data = <String, dynamic>{
         'name': name.text.trim(),
+        'gender': gender,
+        'otherConcern': concern.text.trim() == 'Other' && otherConcern.text.trim().isNotEmpty
+            ? otherConcern.text.trim() : null,
         'targetSound': sound.text.trim().toUpperCase(),
         'speechConcern': concern.text.trim(),
         'specificProblem': problem.text.trim(),
@@ -127,6 +144,8 @@ class _EditChildProfileScreenState extends State<EditChildProfileScreen> {
         'updatedAt': FieldValue.serverTimestamp(),
       };
       if (dob != null) {
+        data['birthDate'] = Timestamp.fromDate(dob!);
+        // Keep legacy readers compatible until existing records are migrated.
         data['dob'] = Timestamp.fromDate(dob!);
         data['age'] = age;
       }
@@ -144,14 +163,17 @@ class _EditChildProfileScreenState extends State<EditChildProfileScreen> {
         // Remove the old Base64 image only after Supabase upload succeeds.
         data['base64Photo'] = FieldValue.delete();
         data['photoBase64'] = FieldValue.delete();
+        data['photoMimeType'] = FieldValue.delete();
       }
       await FirebaseFirestore.instance.collection('users').doc(uid)
           .collection('children').doc(widget.childId).update(data);
       if (!mounted) return;
       Navigator.pop(context, true);
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Unable to save child profile: $e')));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Unable to save child profile: $e')));
+      }
     } finally {
       if (mounted) setState(() => saving = false);
     }
@@ -218,6 +240,15 @@ class _EditChildProfileScreenState extends State<EditChildProfileScreen> {
       const SizedBox(height: 16),
       section('Personal Information', Icons.person_outline, [
         field('Child Name', name, required: true),
+        DropdownButtonFormField<String>(
+          initialValue: gender,
+          decoration: const InputDecoration(labelText: 'Gender (optional)'),
+          items: <String>{'Male', 'Female', 'Prefer not to say', ?gender}
+              .map((value) => DropdownMenuItem(value: value, child: Text(value)))
+              .toList(),
+          onChanged: saving ? null : (value) => setState(() => gender = value),
+        ),
+        const SizedBox(height: 12),
         InkWell(onTap: pickDob,
           child: InputDecorator(decoration: InputDecoration(labelText: 'Date of Birth',
             filled: true, fillColor: cream,
@@ -228,7 +259,8 @@ class _EditChildProfileScreenState extends State<EditChildProfileScreen> {
       ]),
       section('Speech Therapy Details', Icons.record_voice_over_outlined, [
         field('Target Sound', sound, hint: 'R, S, L, TH, SH'),
-        field('Speech Concern', concern, hint: 'e.g. Speech Delay'),
+        field('Speech Concern', concern, hint: 'e.g. Speech Delay', required: true),
+        field('Other Concern (if Other)', otherConcern),
         field('Specific Problem', problem, hint: 'Describe the difficulty'),
       ]),
       section('Therapy Goals', Icons.flag_outlined, [

@@ -11,7 +11,6 @@ import os
 from urllib.parse import quote
 from pathlib import Path
 from dotenv import load_dotenv
-from fastapi import Depends
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
 

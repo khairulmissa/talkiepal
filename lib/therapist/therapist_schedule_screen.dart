@@ -1,12 +1,13 @@
-import 'dart:convert';
+import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 
 import '../parent/parent_video_call_screen.dart';
 import 'therapist_ui.dart';
+import '../services/video_call_service.dart';
+import '../shared/appointment_history_screen.dart';
 
 /// Therapist schedule: appointments first, then date-specific availability.
 /// Existing appointments are not changed when availability is saved.
@@ -28,13 +29,33 @@ class _TherapistScheduleScreenState extends State<TherapistScheduleScreen> {
   String? _loadedKey;
   bool _saving = false;
   bool _joining = false;
+  DateTime _clockNow = DateTime.now();
+  late final Timer _clock;
+  final DateTime _firstDate = DateUtils.dateOnly(DateTime.now());
+  String? _streamUid;
+  String? _availabilityPath;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _bookingStream;
+  Stream<DocumentSnapshot<Map<String, dynamic>>>? _dayStream;
 
-  String get _uid => FirebaseAuth.instance.currentUser!.uid;
+  @override
+  void initState() {
+    super.initState();
+    _clock = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() => _clockNow = DateTime.now());
+    });
+  }
+
+  @override
+  void dispose() {
+    _clock.cancel();
+    super.dispose();
+  }
+
   String _key(DateTime d) => '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
   String _label(int h) => h == 24 ? '12 AM next day' : '${h % 12 == 0 ? 12 : h % 12}:00 ${h >= 12 ? 'PM' : 'AM'}';
   String _dateLabel(DateTime d) => '${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][d.weekday - 1]}, ${d.day} ${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.month - 1]} ${d.year}';
-  DocumentReference<Map<String, dynamic>> get _availability => FirebaseFirestore.instance
-      .collection('therapists').doc(_uid).collection('availability').doc(_key(_selected));
+  DocumentReference<Map<String, dynamic>> _availability(String uid) => FirebaseFirestore.instance
+      .collection('therapists').doc(uid).collection('availability').doc(_key(_selected));
 
   void _notice(String message) {
     if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
@@ -50,57 +71,148 @@ class _TherapistScheduleScreenState extends State<TherapistScheduleScreen> {
     _endHour = b is int && b >= 1 && b <= 24 ? b : 22;
   }
 
+  // Use the stored timestamps as the source of truth. dateKey is retained
+  // as a display fallback for older documents with missing timestamps.
+  bool _isActiveBooking(Map<String, dynamic> data) =>
+      data['status'] == 'booked' || data['status'] == 'confirmed';
+
+  DateTime? _bookingStart(Map<String, dynamic> data) {
+    final value = data['startAt'];
+    return value is Timestamp ? value.toDate().toLocal() : null;
+  }
+
+  DateTime? _bookingEnd(Map<String, dynamic> data) {
+    final start = _bookingStart(data);
+    if (start == null) return null;
+    final value = data['endAt'];
+    final end = value is Timestamp ? value.toDate().toLocal() : null;
+    // Legacy documents reserve one hour, but still cannot start a video
+    // session until both valid timestamps are present.
+    return end != null && end.isAfter(start)
+        ? end
+        : start.add(const Duration(hours: 1));
+  }
+
+  DateTime _atHour(DateTime date, int hour) =>
+      DateTime(date.year, date.month, date.day, hour);
+
+  bool _overlaps(
+    Map<String, dynamic> data,
+    DateTime start,
+    DateTime end,
+  ) {
+    final bookingStart = _bookingStart(data);
+    final bookingEnd = _bookingEnd(data);
+    return bookingStart != null && bookingEnd != null &&
+        bookingStart.isBefore(end) && bookingEnd.isAfter(start);
+  }
+
+  bool _onDate(Map<String, dynamic> data, DateTime date) {
+    if (_bookingStart(data) == null) return data['dateKey'] == _key(date);
+    return _overlaps(data, _atHour(date, 0), _atHour(date, 24));
+  }
+
+  Stream<QuerySnapshot<Map<String, dynamic>>> _appointmentsStream(String uid) {
+    if (_streamUid != uid || _bookingStream == null) {
+      _streamUid = uid;
+      _bookingStream = FirebaseFirestore.instance
+          .collection('appointments')
+          .where('therapistId', isEqualTo: uid)
+          .snapshots();
+    }
+    return _bookingStream!;
+  }
+
+  Stream<DocumentSnapshot<Map<String, dynamic>>> _availabilityStream(String uid) {
+    final ref = _availability(uid);
+    final path = ref.path;
+    if (_availabilityPath != path || _dayStream == null) {
+      _availabilityPath = path;
+      _dayStream = ref.snapshots(includeMetadataChanges: true);
+    }
+    return _dayStream!;
+  }
+
   Future<void> _save() async {
     if (_saving) return;
-    if (_mode == 'custom' && _endHour <= _startHour) {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) {
+      _notice('Please sign in.');
+      return;
+    }
+    final date = DateUtils.dateOnly(_selected);
+    final dayKey = _key(date);
+    final mode = _mode;
+    final startHour = _startHour;
+    final endHour = _endHour;
+    if (mode == 'custom' && endHour <= startHour) {
       _notice('End time must be later than start time.');
       return;
     }
+    final db = FirebaseFirestore.instance;
+    final availabilityRef = db.collection('therapists').doc(uid)
+        .collection('availability').doc(dayKey);
+
     setState(() => _saving = true);
     try {
-      final db = FirebaseFirestore.instance;
-      final dayKey = _key(_selected);
+      // Obtain current server data rather than trusting an offline cache.
       final booked = await db.collection('appointments')
-          .where('therapistId', isEqualTo: _uid).get();
+          .where('therapistId', isEqualTo: uid)
+          .get(const GetOptions(source: Source.server));
+      if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
       for (final doc in booked.docs) {
-        final d = doc.data();
-        if (d['dateKey'] != dayKey || d['status'] == 'cancelled') continue;
-        final start = d['startAt'];
-        if (start is! Timestamp) continue;
-        final hour = start.toDate().toLocal().hour;
-        if (_mode == 'off' || (_mode == 'custom' &&
-            (hour < _startHour || hour + 1 > _endHour))) {
+        final data = doc.data();
+        if (!_isActiveBooking(data) || !_onDate(data, date)) continue;
+        final start = _bookingStart(data);
+        final end = _bookingEnd(data);
+        // Compare the part of a booking that overlaps the selected date.
+        final dayStart = _atHour(date, 0);
+        final dayEnd = _atHour(date, 24);
+        final withinDayStart = start == null || start.isBefore(dayStart)
+            ? dayStart : start;
+        final withinDayEnd = end == null || end.isAfter(dayEnd)
+            ? dayEnd : end;
+        if (mode == 'off' ||
+            (mode == 'custom' &&
+                (start == null || end == null ||
+                    withinDayStart.isBefore(_atHour(date, startHour)) ||
+                    withinDayEnd.isAfter(_atHour(date, endHour))))) {
           _notice('This change conflicts with an existing booking. Reschedule that session first.');
           return;
         }
       }
-      if (_mode == 'default') {
-        await _availability.delete();
+      if (mode == 'default') {
+        await availabilityRef.delete();
       } else {
-        await _availability.set({
+        await availabilityRef.set({
           'dateKey': dayKey,
-          'mode': _mode,
-          'startHour': _mode == 'custom' ? _startHour : 0,
-          'endHour': _mode == 'custom' ? _endHour : 24,
+          'mode': mode,
+          'startHour': mode == 'custom' ? startHour : 0,
+          'endHour': mode == 'custom' ? endHour : 24,
           'updatedAt': FieldValue.serverTimestamp(),
         });
       }
       _notice('Availability saved successfully.');
-    } catch (e) {
-      _notice('Unable to save availability: $e');
+    } catch (error) {
+      _notice('Unable to save availability: $error');
     } finally {
       if (mounted) setState(() => _saving = false);
     }
   }
 
   Future<void> _chat(Map<String, dynamic> appointment) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || appointment['therapistId'] != uid) {
+      _notice('Please sign in as the assigned therapist.');
+      return;
+    }
     final parentId = (appointment['parentId'] ?? '').toString();
     final childId = (appointment['childId'] ?? '').toString();
     if (parentId.isEmpty || childId.isEmpty) {
       _notice('This booking is missing its parent or child ID.');
       return;
     }
-    final chatId = '${parentId}_${childId}_$_uid';
+    final chatId = '${parentId}_${childId}_$uid';
     final chatRef = FirebaseFirestore.instance.collection('chats').doc(chatId);
     try {
       // Existing chat rules allow the parent to create the conversation.
@@ -118,45 +230,111 @@ class _TherapistScheduleScreenState extends State<TherapistScheduleScreen> {
     }
   }
 
-  Future<void> _video(String appointmentId, Map<String, dynamic> appointment) async {
-    if (_joining) return;
+  bool _canJoin(Map<String, dynamic> appointment, DateTime now) {
     final start = appointment['startAt'];
     final end = appointment['endAt'];
-    final now = DateTime.now();
+    return _isActiveBooking(appointment) &&
+        start is Timestamp &&
+        end is Timestamp &&
+        end.toDate().isAfter(start.toDate()) &&
+        !now.isBefore(start.toDate()) &&
+        now.isBefore(end.toDate());
+  }
+
+  String _callLabel(Map<String, dynamic> appointment) {
+    if (_joining) return 'Another call is being connected';
+    if (!_isActiveBooking(appointment)) return 'Session is not active';
+    final start = appointment['startAt'];
+    final end = appointment['endAt'];
     if (start is! Timestamp || end is! Timestamp ||
-        now.isBefore(start.toDate()) || !now.isBefore(end.toDate())) {
+        !end.toDate().isAfter(start.toDate())) {
+      return 'Invalid session time';
+    }
+    if (!_clockNow.isBefore(end.toDate())) return 'Session ended';
+    if (_clockNow.isBefore(start.toDate())) return 'Available at session start';
+    return 'Join video call';
+  }
+
+  Future<void> _video(
+    String appointmentId,
+    Map<String, dynamic> appointment,
+  ) async {
+    if (_joining) return;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || appointment['therapistId'] != uid ||
+        !_canJoin(appointment, DateTime.now())) {
       _notice('Video call is available only during the booked session.');
       return;
     }
+
     setState(() => _joining = true);
+    String? callId;
     try {
-      final user = FirebaseAuth.instance.currentUser;
-      if (user == null) throw StateError('Please sign in.');
-      final idToken = await user.getIdToken();
-      if (idToken == null) throw StateError('Cannot get Firebase login token.');
-      // Android Emulator -> local FastAPI server. Use HTTPS for production.
-      final url = Uri.parse('http://10.0.2.2:8000/agora/token/${Uri.encodeComponent(appointmentId)}');
-      final response = await http.get(url, headers: {'Authorization': 'Bearer $idToken'})
-          .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body);
-      if (response.statusCode != 200) {
-        throw StateError(body is Map ? (body['detail'] ?? 'Token request failed').toString() : 'Token request failed');
+      // Firebase creates the ringing call. The existing parent call
+      // side must accept it before the backend can issue Agora tokens.
+      callId = await VideoCallService.startCall(appointmentId: appointmentId);
+      if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
+
+      _notice('Calling parent. Waiting for acceptance...');
+      await VideoCallService.waitForAcceptance(callId);
+      if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
+
+      final credentials = await VideoCallService.getAgoraToken(
+        appointmentId: appointmentId,
+        callId: callId,
+      );
+      if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
+
+      final navigator = Navigator.of(context, rootNavigator: true);
+      final route = MaterialPageRoute<void>(
+        builder: (_) => ParentVideoCallScreen(
+          appId: credentials['appId'] as String,
+          token: credentials['token'] as String,
+          channelName: credentials['channelName'] as String,
+          uid: credentials['uid'] as int,
+          therapistName: (appointment['parentName'] ?? 'Parent').toString(),
+          sessionEndAt: DateTime.fromMillisecondsSinceEpoch(
+            (credentials['expiresAt'] as int) * 1000,
+          ),
+        ),
+      );
+      final result = navigator.push<void>(route);
+      final subscription = VideoCallService.watchCall(callId).listen(
+        (snapshot) {
+          if (!snapshot.metadata.isFromCache &&
+              (!snapshot.exists || snapshot.data()?['status'] != 'accepted') &&
+              route.isActive && navigator.mounted) {
+            navigator.removeRoute(route);
+          }
+        },
+        onError: (Object error) {
+          debugPrint('Video call listener error: $error');
+          if (route.isActive && navigator.mounted) {
+            navigator.removeRoute(route);
+          }
+        },
+      );
+      try {
+        await result;
+      } finally {
+        await subscription.cancel();
       }
-      if (body is! Map<String, dynamic> || body['appId'] is! String ||
-          body['token'] is! String || body['channelName'] is! String || body['uid'] is! int) {
-        throw const FormatException('Invalid Agora token response');
-      }
-      if (!mounted) return;
-      await Navigator.push(context, MaterialPageRoute(builder: (_) => ParentVideoCallScreen(
-        appId: body['appId'] as String,
-        token: body['token'] as String,
-        channelName: body['channelName'] as String,
-        uid: body['uid'] as int,
-        therapistName: (appointment['childName'] ?? 'Therapy session').toString(),
-      )));
-    } catch (e) {
-      _notice('Cannot join video call: $e');
+    } catch (error) {
+      _notice('Cannot join video call: $error');
     } finally {
+      if (callId != null &&
+          FirebaseAuth.instance.currentUser?.uid == uid) {
+        try {
+          final call = await VideoCallService.getCall(callId);
+          if (call['status'] == 'accepted') {
+            await VideoCallService.endCall(callId);
+          } else if (call['status'] == 'ringing' && call['callerId'] == uid) {
+            await VideoCallService.cancelCall(callId);
+          }
+        } catch (error) {
+          debugPrint('Video call cleanup error: $error');
+        }
+      }
       if (mounted) setState(() => _joining = false);
     }
   }
@@ -175,15 +353,15 @@ class _TherapistScheduleScreenState extends State<TherapistScheduleScreen> {
     ]),
   );
 
-  Widget _appointments(String dateKey) => StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-    stream: FirebaseFirestore.instance.collection('appointments')
-        .where('therapistId', isEqualTo: _uid).snapshots(),
+  Widget _appointments(String uid) => StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+    key: ValueKey(uid),
+    stream: _appointmentsStream(uid),
     builder: (context, snapshot) {
       if (snapshot.hasError) return TherapistCard(child: Text('Unable to load bookings: ${snapshot.error}'));
       if (!snapshot.hasData) return const TherapistCard(child: Center(child: CircularProgressIndicator()));
       final bookings = snapshot.data!.docs.where((d) {
         final data = d.data();
-        return data['dateKey'] == dateKey && data['status'] != 'cancelled';
+        return _onDate(data, _selected) && !['cancelled', 'rescheduled'].contains(data['status']);
       }).toList()..sort((a, b) {
         final x = a.data()['startAt'];
         final y = b.data()['startAt'];
@@ -210,18 +388,35 @@ class _TherapistScheduleScreenState extends State<TherapistScheduleScreen> {
                 const SizedBox(height: 4),
                 Text(_sessionTime(doc.data()), style: const TextStyle(color: purple,
                   fontSize: 11, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 3),
+                Text(_bookingStatus(doc.data()),
+                  style: const TextStyle(color: muted, fontSize: 11)),
               ])),
               _roundAction(Icons.chat_bubble_outline_rounded, 'Parent chat',
                 () => _chat(doc.data())),
               const SizedBox(width: 5),
-              _roundAction(Icons.videocam_outlined, 'Video call',
-                _joining ? null : () => _video(doc.id, doc.data())),
+              _roundAction(Icons.videocam_outlined, _callLabel(doc.data()),
+                !_joining && _canJoin(doc.data(), _clockNow)
+                    ? () => _video(doc.id, doc.data()) : null),
             ])),
             const SizedBox(height: 9),
           ],
       ]);
     },
   );
+
+  String _bookingStatus(Map<String, dynamic> data) {
+    final status = (data['status'] ?? 'Unknown').toString();
+    final end = data['endAt'];
+    if (_canJoin(data, _clockNow)) {
+      return 'In session • ${status == 'confirmed' ? 'Confirmed' : 'Booked'}';
+    }
+    if (_isActiveBooking(data) && end is Timestamp &&
+        !_clockNow.isBefore(end.toDate())) {
+      return 'Session time ended';
+    }
+    return status.isEmpty ? 'Unknown' : '${status[0].toUpperCase()}${status.substring(1)}';
+  }
 
   String _sessionTime(Map<String, dynamic> data) {
     final a = data['startAt'];
@@ -235,27 +430,33 @@ class _TherapistScheduleScreenState extends State<TherapistScheduleScreen> {
   Widget _roundAction(IconData icon, String tooltip, VoidCallback? onPressed) =>
     Material(color: const Color(0xFFF1E8F8), shape: const CircleBorder(),
       child: IconButton(tooltip: tooltip, onPressed: onPressed,
-        icon: Icon(icon, color: purple, size: 19), constraints: const BoxConstraints(minWidth: 39, minHeight: 39),
+        icon: Icon(icon, size: 19), color: purple, disabledColor: muted, constraints: const BoxConstraints(minWidth: 39, minHeight: 39),
         padding: EdgeInsets.zero));
 
-  Widget _availabilityPanel(String dateKey) => StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-    key: ValueKey(dateKey), stream: _availability.snapshots(),
+  Widget _availabilityPanel(String uid, String dateKey) => StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+    key: ValueKey('$uid/$dateKey'), stream: _availabilityStream(uid),
     builder: (context, availabilitySnapshot) {
       if (availabilitySnapshot.hasError) return TherapistCard(child: Text('Cannot load availability: ${availabilitySnapshot.error}'));
       if (!availabilitySnapshot.hasData) return const TherapistCard(child: Center(child: CircularProgressIndicator()));
-      _load(availabilitySnapshot.data!.data(), dateKey);
+      if (availabilitySnapshot.data!.metadata.isFromCache && _loadedKey != '$uid/$dateKey') {
+        return const TherapistCard(child: Text('Waiting for availability from Firebase...'));
+      }
+      _load(availabilitySnapshot.data!.data(), '$uid/$dateKey');
       final first = _mode == 'off' ? 0 : _mode == 'custom' ? _startHour : 0;
       final last = _mode == 'off' ? 0 : _mode == 'custom' ? _endHour : 24;
       return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: FirebaseFirestore.instance.collection('appointments')
-            .where('therapistId', isEqualTo: _uid).snapshots(),
+        stream: _appointmentsStream(uid),
         builder: (context, appointmentSnapshot) {
           final bookings = (appointmentSnapshot.data?.docs ?? []).where((d) =>
-            d.data()['dateKey'] == dateKey && d.data()['status'] != 'cancelled').toList();
+              _onDate(d.data(), _selected) && _isActiveBooking(d.data())).toList();
           final occupied = <int>{};
-          for (final doc in bookings) {
-            final start = doc.data()['startAt'];
-            if (start is Timestamp) occupied.add(start.toDate().toLocal().hour);
+          for (var hour = 0; hour < 24; hour++) {
+            final start = _atHour(_selected, hour);
+            final end = _atHour(_selected, hour + 1);
+            if (bookings.any((doc) => _bookingStart(doc.data()) == null ||
+                _overlaps(doc.data(), start, end))) {
+              occupied.add(hour);
+            }
           }
           final hours = [for (var h = first; h < last; h++) h];
           return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -266,7 +467,7 @@ class _TherapistScheduleScreenState extends State<TherapistScheduleScreen> {
             TherapistCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
                 _miniStat('${hours.length}', 'Total slots'),
-                _miniStat('${occupied.length}', 'Booked'),
+                _miniStat('${hours.where(occupied.contains).length}', 'Booked'),
                 _miniStat('${hours.where((h) => !occupied.contains(h)).length}', 'Free'),
               ]),
               const Divider(height: 27),
@@ -276,7 +477,7 @@ class _TherapistScheduleScreenState extends State<TherapistScheduleScreen> {
               else if (!appointmentSnapshot.hasData)
                 const Center(child: CircularProgressIndicator())
               else if (hours.isEmpty)
-                const Text('Dr Sarah is unavailable on this date.', style: TextStyle(color: muted))
+                const Text('You are unavailable on this date.', style: TextStyle(color: muted))
               else
                 LayoutBuilder(builder: (context, constraints) {
                   final width = (constraints.maxWidth - 16) / 3;
@@ -305,26 +506,26 @@ class _TherapistScheduleScreenState extends State<TherapistScheduleScreen> {
               if (_mode == 'custom') Padding(padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
                 child: Row(children: [
                   Expanded(child: DropdownButtonFormField<int>(
-                    value: _startHour, isExpanded: true,
+                    initialValue: _startHour, isExpanded: true,
                     decoration: const InputDecoration(labelText: 'From', filled: true, fillColor: Colors.white,
                       border: OutlineInputBorder()),
                     items: [for (var h = 0; h < 24; h++) DropdownMenuItem(value: h, child: Text(_label(h), style: const TextStyle(fontSize: 12)))],
-                    onChanged: (v) { if (v != null) setState(() => _startHour = v); },
+                    onChanged: _saving ? null : (v) { if (v != null) setState(() => _startHour = v); },
                   )),
                   const SizedBox(width: 10),
                   Expanded(child: DropdownButtonFormField<int>(
-                    value: _endHour, isExpanded: true,
+                    initialValue: _endHour, isExpanded: true,
                     decoration: const InputDecoration(labelText: 'Until', filled: true, fillColor: Colors.white,
                       border: OutlineInputBorder()),
                     items: [for (var h = 1; h <= 24; h++) DropdownMenuItem(value: h,
                       child: Text(_label(h), overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)))],
-                    onChanged: (v) { if (v != null) setState(() => _endHour = v); },
+                    onChanged: _saving ? null : (v) { if (v != null) setState(() => _endHour = v); },
                   )),
                 ])),
               _option('off', 'Day off / Not available', 'Parents cannot book new sessions'),
               const SizedBox(height: 10),
               SizedBox(width: double.infinity, child: FilledButton.icon(
-                onPressed: _saving ? null : _save,
+                onPressed: _saving || appointmentSnapshot.hasError || !appointmentSnapshot.hasData ? null : _save,
                 icon: const Icon(Icons.save_outlined, size: 18),
                 label: Text(_saving ? 'Saving...' : 'Save availability'),
                 style: FilledButton.styleFrom(backgroundColor: purple, foregroundColor: Colors.white,
@@ -343,10 +544,15 @@ class _TherapistScheduleScreenState extends State<TherapistScheduleScreen> {
   ]);
 
   Widget _option(String mode, String title, String subtitle) => InkWell(
-    onTap: () => setState(() => _mode = mode),
+    onTap: _saving ? null : () => setState(() => _mode = mode),
     child: Padding(padding: const EdgeInsets.symmetric(vertical: 5), child: Row(children: [
-      Radio<String>(value: mode, groupValue: _mode, activeColor: purple,
-        onChanged: (v) { if (v != null) setState(() => _mode = v); }),
+      Padding(
+        padding: const EdgeInsets.all(12),
+        child: Icon(
+          _mode == mode ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+          color: purple,
+        ),
+      ),
       Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
         Text(subtitle, style: const TextStyle(color: muted, fontSize: 10)),
@@ -356,7 +562,8 @@ class _TherapistScheduleScreenState extends State<TherapistScheduleScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (FirebaseAuth.instance.currentUser == null) {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) {
       return const Scaffold(body: Center(child: Text('Please sign in.')));
     }
     final dateKey = _key(_selected);
@@ -364,7 +571,16 @@ class _TherapistScheduleScreenState extends State<TherapistScheduleScreen> {
       backgroundColor: TherapistColors.background,
       appBar: AppBar(title: const Text('Manage Availability',
         style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-        backgroundColor: TherapistColors.background, foregroundColor: ink),
+        backgroundColor: TherapistColors.background, foregroundColor: ink,
+        actions: [
+          IconButton(
+            tooltip: 'Appointment history',
+            icon: const Icon(Icons.history),
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => const AppointmentHistoryScreen(therapist: true),
+            )),
+          ),
+        ]),
       body: ListView(padding: const EdgeInsets.fromLTRB(16, 6, 16, 28), children: [
         Container(padding: const EdgeInsets.all(19),
           decoration: BoxDecoration(
@@ -383,19 +599,20 @@ class _TherapistScheduleScreenState extends State<TherapistScheduleScreen> {
             Icon(Icons.calendar_month_rounded, color: Colors.white, size: 40),
           ])),
         const SizedBox(height: 19),
-        _appointments(dateKey),
+        _appointments(uid),
         const SizedBox(height: 17),
         _heading('Choose a date', Icons.calendar_today_outlined,
           subtitle: 'Tap a date to see its bookings and availability'),
-        TherapistCard(padding: const EdgeInsets.all(7), child: CalendarDatePicker(
+        TherapistCard(padding: const EdgeInsets.all(7), child: IgnorePointer(
+          ignoring: _saving, child: CalendarDatePicker(
           key: ValueKey('${_selected.year}-${_selected.month}'),
           initialDate: _selected,
-          firstDate: DateUtils.dateOnly(DateTime.now()),
+          firstDate: _firstDate,
           lastDate: DateTime(DateTime.now().year + 2),
           onDateChanged: (day) => setState(() { _selected = day; _loadedKey = null; }),
-        )),
+        ))),
         const SizedBox(height: 18),
-        _availabilityPanel(dateKey),
+        _availabilityPanel(uid, dateKey),
         const SizedBox(height: 12),
         const Text('A date without saved hours uses whole-day availability. Booked sessions remain reserved.',
           textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: muted)),
@@ -432,7 +649,7 @@ class _AppointmentChatScreenState extends State<_AppointmentChatScreen> {
       });
       batch.update(chat, {'lastMessage': text, 'updatedAt': FieldValue.serverTimestamp()});
       await batch.commit();
-      _controller.clear();
+      if (mounted) _controller.clear();
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Cannot send message: $e')));
     } finally {
@@ -481,4 +698,3 @@ class _AppointmentChatScreenState extends State<_AppointmentChatScreen> {
     ]),
   );
 }
-

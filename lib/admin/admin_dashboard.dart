@@ -12,6 +12,7 @@ import 'manage_users_screen.dart';
 import 'study_content_screen.dart';
 import 'system_reports_screen.dart';
 import 'admin_notifications_screen.dart';
+import '../config/api_config.dart';
 
 class AdminDashboard extends StatefulWidget {
   const AdminDashboard({super.key});
@@ -27,9 +28,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
   static const Color darkPurple = Color(0xFF50336D);
   static const Color orange = Color(0xFFEF7D35);
 
-  // Physical Android phone with adb reverse.
-  // Android Emulator: http://10.0.2.2:8001
-  static const String backendUrl = 'http://192.168.0.139:8001';
+  static const String backendUrl = ApiConfig.baseUrl;
 
   bool loading = true;
   String? error;
@@ -166,8 +165,9 @@ class _AdminDashboardState extends State<AdminDashboard> {
     Navigator.pushAndRemoveUntil(
       context,
       MaterialPageRoute(
-        builder: (_) => const LoginScreen(),
-      ),
+          settings: const RouteSettings(name: 'login'),
+          builder: (_) => const LoginScreen(),
+        ),
       (_) => false,
     );
   }

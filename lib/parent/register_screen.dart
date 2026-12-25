@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:flutter_facebook_auth/flutter_facebook_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import '../services/notification_service.dart';
 
 import 'login_screen.dart';
 import 'choose_role_screen.dart';
@@ -39,13 +41,65 @@ class _RegisterScreenState extends State<RegisterScreen> {
     showEntryMessage(context, message, error: error);
   }
 
+  Future<void> _clearPreviousSession() async {
+  if (FirebaseAuth.instance.currentUser == null) {
+    return;
+  }
+
+  await NotificationService.instance.removeDeviceToken();
+  await FirebaseAuth.instance.signOut();
+}
+
   void goToRoleScreen() {
     if (!mounted) return;
     Navigator.pushAndRemoveUntil(
       context,
-      MaterialPageRoute(builder: (_) => const ChooseRoleScreen()),
+      MaterialPageRoute(
+        settings: const RouteSettings(name: 'choose_role'),
+        builder: (_) => const ChooseRoleScreen(),
+      ),
       (route) => false,
     );
+  }
+
+  Future<void> _completeRegistration(
+  User user, {
+  String? username,
+  }) async {
+    await UserProfileService.syncUser(
+      user,
+      username: username,
+    );
+
+    final snapshot = await FirebaseFirestore.instance
+        .collection('users')
+        .doc(user.uid)
+        .get();
+
+    final data = snapshot.data() ?? <String, dynamic>{};
+
+    final role = data['role'];
+    final active = data['isActive'] == true;
+    final accountStatus = (data['accountStatus'] ?? 'active')
+        .toString()
+        .toLowerCase()
+        .trim();
+
+    if (role != 'parent' ||
+    !active ||
+    accountStatus == 'suspended') {
+    await _clearPreviousSession();
+
+      showMessage(
+        'Please use the correct login portal or contact the administrator.',
+      );
+
+      return;
+    }
+
+    await NotificationService.instance.registerDevice();
+
+    goToRoleScreen();
   }
 
   String firebaseError(FirebaseAuthException e) {
@@ -71,16 +125,26 @@ class _RegisterScreenState extends State<RegisterScreen> {
     if (isLoading || !(formKey.currentState?.validate() ?? false)) return;
     setState(() => isLoading = true);
     try {
-      final result = await FirebaseAuth.instance.createUserWithEmailAndPassword(
+    await _clearPreviousSession();
+
+    final result = await FirebaseAuth.instance.createUserWithEmailAndPassword(
         email: emailController.text.trim(),
         password: passwordController.text,
       );
-      await result.user?.updateDisplayName(usernameController.text.trim());
-      if (result.user != null) {
-        await UserProfileService.syncUser(result.user!, username: usernameController.text);
+      final user = result.user;
+
+      if (user == null) {
+        throw StateError('No user returned by Firebase.');
       }
-      // Firebase signs in the new user automatically after registration.
-      goToRoleScreen();
+
+      await user.updateDisplayName(
+        usernameController.text.trim(),
+      );
+
+      await _completeRegistration(
+        user,
+        username: usernameController.text.trim(),
+      );
     } on FirebaseAuthException catch (e) {
       showMessage(firebaseError(e));
     } catch (e) {
@@ -103,11 +167,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
         throw StateError('Google did not return an ID token. Check OAuth configuration.');
       }
       final credential = GoogleAuthProvider.credential(idToken: idToken);
+      await _clearPreviousSession();
       final signedIn = await FirebaseAuth.instance.signInWithCredential(credential);
-      if (signedIn.user != null) {
-        await UserProfileService.syncUser(signedIn.user!);
+      final user = signedIn.user;
+      if (user == null) {
+        throw StateError('No user returned by Firebase.');
       }
-      goToRoleScreen();
+      await _completeRegistration(user);
     } on FirebaseAuthException catch (e) {
       showMessage(firebaseError(e));
     } on GoogleSignInException catch (e) {
@@ -130,12 +196,14 @@ class _RegisterScreenState extends State<RegisterScreen> {
       if (result.status != LoginStatus.success || result.accessToken == null) {
         throw StateError(result.message ?? 'Facebook sign-in was not completed.');
       }
-      final credential = FacebookAuthProvider.credential(result.accessToken!.tokenString);
+     final credential = FacebookAuthProvider.credential(result.accessToken!.tokenString);
+      await _clearPreviousSession();
       final signedIn = await FirebaseAuth.instance.signInWithCredential(credential);
-      if (signedIn.user != null) {
-        await UserProfileService.syncUser(signedIn.user!);
+      final user = signedIn.user;
+      if (user == null) {
+        throw StateError('No user returned by Firebase.');
       }
-      goToRoleScreen();
+      await _completeRegistration(user);
     } on FirebaseAuthException catch (e) {
       showMessage(firebaseError(e));
     } catch (e) {
@@ -186,8 +254,30 @@ class _RegisterScreenState extends State<RegisterScreen> {
             enabled: !isLoading,
             autovalidateMode: AutovalidateMode.onUserInteraction,
             validator: (value) {
-              if (value == null || value.isEmpty) return 'Password is required';
-              if (value.length < 6) return 'Password must be at least 6 characters';
+              if (value == null || value.isEmpty) {
+                return 'Password is required';
+              }
+
+              if (value.length < 8) {
+                return 'Password must be at least 8 characters';
+              }
+
+              if (!RegExp(r'[A-Z]').hasMatch(value)) {
+                return 'Include at least one uppercase letter';
+              }
+
+              if (!RegExp(r'[a-z]').hasMatch(value)) {
+                return 'Include at least one lowercase letter';
+              }
+
+              if (!RegExp(r'[0-9]').hasMatch(value)) {
+                return 'Include at least one number';
+              }
+
+              if (!RegExp(r'[!@#$%^&*(),.?":{}|<>_+=~`;/\\\[\]-]').hasMatch(value)) {
+                return 'Include at least one special character';
+              }
+
               return null;
             },
           ),
@@ -219,7 +309,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
             link: 'Log in',
             onTap: isLoading
                 ? null
-                : () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const LoginScreen())),
+                : () => Navigator.pushReplacement(
+              context,
+              MaterialPageRoute(
+                settings: const RouteSettings(name: 'login'),
+                builder: (_) => const LoginScreen(),
+              ),
+            ),
           ),
         ],
       ),
