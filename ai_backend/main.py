@@ -275,9 +275,6 @@ def chat(request: ChatRequest):
             detail="Invalid response from Llama."
         )
 
-
-
-
 @app.post("/auth/enable-supabase")
 def enable_supabase_access(
     authorization: str | None = Header(default=None)

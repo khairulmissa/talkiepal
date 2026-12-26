@@ -5,6 +5,8 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
 import 'widgets/admin_ui.dart';
+import '../services/report_pdf_style.dart';
+import '../services/report_period.dart';
 
 class SystemReportsScreen extends StatefulWidget {
   const SystemReportsScreen({super.key});
@@ -64,25 +66,31 @@ class _SystemReportsScreenState extends State<SystemReportsScreen> {
     setState(() { loading = true; reportError = null; });
     try {
       final data = await _loadData();
+      final logo = await ReportPdfStyle.loadLogo();
       final document = pw.Document();
       document.addPage(pw.MultiPage(
         pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.all(36),
+        margin: const pw.EdgeInsets.fromLTRB(38, 40, 38, 42),
+        header: (_) => ReportPdfStyle.header('ADMIN ANALYTICS', logo: logo),
+        footer: (context) => ReportPdfStyle.footer(context,
+          'Confidential  |  Internal system report'),
         build: (_) => [
-          pw.Text('TalkiePal ${reportTypes[reportType]} Report',
-              style: pw.TextStyle(fontSize: 22, fontWeight: pw.FontWeight.bold)),
-          pw.SizedBox(height: 12),
-          pw.Text('Period: ${_day(startDate)} - ${_day(endDate)}'),
-          pw.Text('Generated: ${DateTime.now().toLocal()}'),
-          pw.SizedBox(height: 20),
-          pw.TableHelper.fromTextArray(
-            headers: ['Metric', 'Total'],
-            data: data.entries.map((e) => [e.key, '${e.value}']).toList(),
-            headerDecoration: const pw.BoxDecoration(color: PdfColors.grey300),
+          ReportPdfStyle.hero(
+            title: '${reportTypes[reportType] ?? 'System Overview'} Report',
+            period: '${_day(startDate)} - ${_day(endDate)}',
+            generated: '${ReportPeriod.formatInstant(DateTime.now())} (MYT)',
           ),
-          pw.SizedBox(height: 16),
-          pw.Text('Source: TalkiePal Firebase Firestore. Counts reflect available records.'),
-          pw.Text('Current status metrics are snapshots, not historical values.'),
+          ReportPdfStyle.section('Report metrics'),
+          if (data.isEmpty)
+            ReportPdfStyle.callout('No records', 'No report metrics were returned for the selected period.')
+          else
+            ReportPdfStyle.table(
+              ['Metric', 'Total'],
+              data.entries.map((e) => [e.key, '${e.value}']).toList(),
+            ),
+          ReportPdfStyle.section('About this report'),
+          ReportPdfStyle.callout('Data source',
+            'TalkiePal Firebase Firestore. Counts reflect available records. Current status metrics are snapshots, not historical values.'),
         ],
       ));
       if (mounted) setState(() => report = data);
@@ -101,7 +109,7 @@ class _SystemReportsScreenState extends State<SystemReportsScreen> {
     final chosen = await showDatePicker(
       context: context,
       initialDate: start ? startDate : endDate,
-      firstDate: DateTime(2020),
+      firstDate: start ? DateTime(2020) : startDate,
       lastDate: DateTime(2100),
     );
     if (chosen == null || !mounted) return;
@@ -113,6 +121,7 @@ class _SystemReportsScreenState extends State<SystemReportsScreen> {
         endDate = chosen;
       }
       report = null;
+      reportError = null;
     });
   }
 

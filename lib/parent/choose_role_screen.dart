@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:talkiepal/parent/widgets/parent_ui.dart';
 import 'package:talkiepal/services/parent_store.dart';
+import 'package:talkiepal/services/notification_service.dart';
 
 import 'kids_profile_selection_screen.dart';
 import 'login_screen.dart';
@@ -31,9 +32,32 @@ class _ChooseRoleScreenState extends State<ChooseRoleScreen> {
   }
 
   Future<void> _logOut() async {
+    NotificationService.instance.clearInitialNotification();
+
     await ParentStore.instance.signOut();
+
     if (!mounted) return;
-    Navigator.pushAndRemoveUntil(context, MaterialPageRoute(builder: (_) => const LoginScreen()), (route) => false);
+
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(
+        settings: const RouteSettings(name: 'login'),
+        builder: (_) => const LoginScreen(),
+      ),
+      (route) => false,
+    );
+  }
+
+  void _openKidMode() {
+    NotificationService.instance.clearInitialNotification();
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        settings: const RouteSettings(name: 'kids_profile_selection'),
+        builder: (_) => const KidsProfileSelectionScreen(),
+      ),
+    );
   }
 
   @override
@@ -53,7 +77,10 @@ class _ChooseRoleScreenState extends State<ChooseRoleScreen> {
                   GestureDetector(
                     onTap: _logOut,
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 7,
+                      ),
                       decoration: BoxDecoration(
                         color: Colors.white,
                         borderRadius: BorderRadius.circular(20),
@@ -61,11 +88,19 @@ class _ChooseRoleScreenState extends State<ChooseRoleScreen> {
                       ),
                       child: const Row(
                         children: [
-                          Icon(Icons.logout_rounded, size: 16, color: EntryColors.soft),
+                          Icon(
+                            Icons.logout_rounded,
+                            size: 16,
+                            color: EntryColors.soft,
+                          ),
                           SizedBox(width: 5),
                           Text(
                             'Log out',
-                            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: EntryColors.soft),
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: EntryColors.soft,
+                            ),
                           ),
                         ],
                       ),
@@ -76,12 +111,21 @@ class _ChooseRoleScreenState extends State<ChooseRoleScreen> {
               const SizedBox(height: 24),
               Text(
                 name.isEmpty ? 'Hello! 👋' : 'Hi $name! 👋',
-                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: EntryColors.orange),
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                  color: EntryColors.orange,
+                ),
               ),
               const SizedBox(height: 2),
               const Text(
                 'Who is using\nTalkiePal today?',
-                style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: EntryColors.ink, height: 1.15),
+                style: TextStyle(
+                  fontSize: 28,
+                  fontWeight: FontWeight.w900,
+                  color: EntryColors.ink,
+                  height: 1.15,
+                ),
               ),
               const SizedBox(height: 24),
               _RoleCard(
@@ -91,8 +135,7 @@ class _ChooseRoleScreenState extends State<ChooseRoleScreen> {
                 colors: const [Color(0xFFFBE08A), EntryColors.yellow],
                 edge: const Color(0xFFDDA92A),
                 textColor: EntryColors.ink,
-                onTap: () =>
-                    Navigator.push(context, MaterialPageRoute(builder: (_) => const KidsProfileSelectionScreen())),
+                onTap: _openKidMode,
               ),
               const SizedBox(height: 18),
               _RoleCard(
@@ -138,7 +181,11 @@ class _RoleCard extends StatelessWidget {
       child: Container(
         height: 196,
         decoration: BoxDecoration(
-          gradient: LinearGradient(colors: colors, begin: Alignment.topLeft, end: Alignment.bottomRight),
+          gradient: LinearGradient(
+            colors: colors,
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
           borderRadius: BorderRadius.circular(28),
           boxShadow: [BoxShadow(color: edge, offset: const Offset(0, 6))],
         ),
@@ -163,7 +210,11 @@ class _RoleCard extends StatelessWidget {
                 children: [
                   Text(
                     title,
-                    style: TextStyle(fontSize: 24, fontWeight: FontWeight.w900, color: textColor),
+                    style: TextStyle(
+                      fontSize: 24,
+                      fontWeight: FontWeight.w900,
+                      color: textColor,
+                    ),
                   ),
                   const SizedBox(height: 4),
                   SizedBox(
@@ -179,17 +230,31 @@ class _RoleCard extends StatelessWidget {
                   ),
                   const Spacer(),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20)),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
                     child: const Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
                           'Start',
-                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: EntryColors.ink),
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                            color: EntryColors.ink,
+                          ),
                         ),
                         SizedBox(width: 4),
-                        Icon(Icons.arrow_forward_rounded, size: 16, color: EntryColors.ink),
+                        Icon(
+                          Icons.arrow_forward_rounded,
+                          size: 16,
+                          color: EntryColors.ink,
+                        ),
                       ],
                     ),
                   ),

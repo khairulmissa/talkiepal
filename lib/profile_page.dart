@@ -6,11 +6,11 @@ import 'package:talkiepal/widgets/dino_mascot.dart';
 import 'package:talkiepal/widgets/kids_bottom_nav.dart';
 import 'package:talkiepal/progress_page.dart';
 import 'package:talkiepal/parent/kids_profile_selection_screen.dart';
-import 'package:talkiepal/parent/login_screen.dart';
 import 'package:talkiepal/profile/kid_edit_profile_page.dart';
 import 'package:talkiepal/profile/kid_info_pages.dart';
 import 'package:talkiepal/profile/kid_profile_store.dart';
-import 'package:talkiepal/services/parent_store.dart';
+import 'package:talkiepal/parent/widgets/parent_ui.dart';
+import 'package:talkiepal/widgets/parental_gate.dart';
 
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
@@ -305,7 +305,7 @@ class _ProfilePageState extends State<ProfilePage> {
 
   Widget _buildLogoutButton() {
     return GestureDetector(
-      onTap: () => _showLogoutDialog(context),
+      onTap: _logout,
       child: Container(
         width: double.infinity,
         padding: const EdgeInsets.symmetric(vertical: 14),
@@ -318,7 +318,7 @@ class _ProfilePageState extends State<ProfilePage> {
         child: const Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Text('👋', style: TextStyle(fontSize: 20)),
+            Text('🔒', style: TextStyle(fontSize: 20)),
             SizedBox(width: 8),
             Text(
               'Logout',
@@ -364,12 +364,17 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   void _switchProfile() {
-    Navigator.pushAndRemoveUntil(
-      context,
-      MaterialPageRoute(builder: (_) => const KidsProfileSelectionScreen()),
-      (route) => route.isFirst,
-    );
-  }
+  Navigator.pushAndRemoveUntil(
+    context,
+    MaterialPageRoute(
+      settings: const RouteSettings(
+        name: 'kids_profile_selection',
+      ),
+      builder: (_) => const KidsProfileSelectionScreen(),
+    ),
+    (route) => route.isFirst,
+  );
+}
 
   void _setReminders(bool value) {
     setState(() => isNotificationEnabled = value);
@@ -409,67 +414,30 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   Future<void> _logout() async {
-    try {
-      await ParentStore.instance.signOut();
-    } catch (e) {
-      debugPrint('[Profile] Sign out failed: $e');
-    }
-    CurrentKid.id = null;
-    CurrentKid.name = null;
-    CurrentKid.photo = null;
-    if (!mounted) return;
-    Navigator.pushAndRemoveUntil(
-      context,
-      MaterialPageRoute(builder: (context) => const LoginScreen()),
-      (route) => false,
-    );
+  final uid = FirebaseAuth.instance.currentUser?.uid;
+
+  if (uid == null) {
+    _showMessage('Please sign in again.');
+    return;
   }
 
-  void _showLogoutDialog(BuildContext context) {
-    showDialog(
-      context: context,
-      builder: (BuildContext context) {
-        return AlertDialog(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-          ),
-          title: const Text(
-            'Logout',
-            style: TextStyle(
-              color: Color(0xFF5D3A6B),
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          content: const Text(
-            'Are you sure you want to logout?',
-            style: TextStyle(color: Color(0xFF8B5E9E)),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Navigator.of(context).pop();
-              },
-              child: const Text(
-                'Cancel',
-                style: TextStyle(color: Color(0xFFC9B3E0)),
-              ),
-            ),
-            TextButton(
-              onPressed: () {
-                Navigator.of(context).pop();
-                _logout();
-              },
-              child: const Text(
-                'Logout',
-                style: TextStyle(
-                  color: Color(0xFFE91E63),
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
-          ],
-        );
-      },
-    );
+  final passed = await showParentalGate(context);
+
+  if (!mounted || !passed) return;
+
+  if (FirebaseAuth.instance.currentUser?.uid != uid) {
+    _showMessage('Account session changed. Please sign in again.');
+    return;
   }
+
+  CurrentKid.id = null;
+  CurrentKid.name = null;
+  CurrentKid.photo = null;
+
+  Navigator.pushAndRemoveUntil(
+    context,
+    parentHomeRoute(),
+    (route) => false,
+  );
+}
 }

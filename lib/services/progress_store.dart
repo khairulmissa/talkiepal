@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:talkiepal/games/game_result_page.dart';
 import 'package:talkiepal/practice/practice_session.dart';
 import 'package:talkiepal/practice/widgets/score_dialog.dart';
@@ -223,17 +224,32 @@ class FirestoreProgressStore implements ProgressStore {
     final collection = _children;
     if (collection == null) return [];
     final snapshot = await collection.get();
-    final list = [
-      for (final doc in snapshot.docs)
-        ChildProfile(
-          id: doc.id,
-          name: (doc.data()['name'] ?? 'Child').toString(),
-          photo: _photo(doc.data()['photoBase64']),
-          targetSound: _sound(doc.data()['targetSound']),
-          age: _age(doc.data()),
-        ),
-    ]..sort((a, b) => a.name.compareTo(b.name));
+    final list = await Future.wait(snapshot.docs.map((doc) async {
+      final data = doc.data();
+      return ChildProfile(
+        id: doc.id,
+        name: (data['name'] ?? 'Child').toString(),
+        photo: await _loadChildPhoto(data),
+        targetSound: _sound(data['targetSound']),
+        age: _age(data),
+      );
+    }));
+    list.sort((a, b) => a.name.compareTo(b.name));
     return list;
+  }
+
+  // Shared by widgets that consume ChildProfile. Old records remain readable.
+  static Future<Uint8List?> _loadChildPhoto(Map<String, dynamic> data) async {
+    final path = data['childPhotoPath']?.toString().trim();
+    if (path != null && path.isNotEmpty) {
+      try {
+        return await Supabase.instance.client.storage.from('child-photos')
+            .download(path).timeout(const Duration(seconds: 15));
+      } catch (e) {
+        debugPrint('[Progress] Could not load child photo: $e');
+      }
+    }
+    return _photo(data['photoBase64'] ?? data['base64Photo']);
   }
 
   static Uint8List? _photo(dynamic raw) {
@@ -248,7 +264,7 @@ class FirestoreProgressStore implements ProgressStore {
 
   /// Age from the birth date, or the saved age.
   static int? _age(Map<String, dynamic> data) {
-    final birthday = data['birthDate'];
+    final birthday = data['dob'] ?? data['birthDate'] ?? data['dateOfBirth'];
     if (birthday is Timestamp) {
       final birth = birthday.toDate();
       final now = DateTime.now();

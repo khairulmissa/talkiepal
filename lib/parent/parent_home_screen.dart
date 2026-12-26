@@ -1,5 +1,8 @@
 import 'dart:typed_data';
 
+import '../shared/appointment_history_screen.dart';
+import '../shared/notification_badge.dart';
+import '../shared/notification_screen.dart';
 import 'parent_upcoming_appointments.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -11,10 +14,11 @@ import 'package:talkiepal/progress_page.dart';
 import 'package:talkiepal/services/parent_report.dart';
 import 'package:talkiepal/services/parent_store.dart';
 import 'package:talkiepal/services/progress_store.dart';
+import 'package:talkiepal/services/report_period.dart';
 import 'package:talkiepal/services/study_content_service.dart';
 import 'package:talkiepal/services/current_kid.dart';
 import 'package:talkiepal/widgets/kids_bottom_nav.dart';
-import '../services/video_call_service.dart';
+import '../services/notification_service.dart';
 
 import 'add_child_profile_screen.dart';
 import 'parent_ai_chat_screen.dart';
@@ -36,17 +40,31 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
   ParentReport? report;
   bool isLoading = true;
   bool isOpeningKid = false;
+  bool _isGeneratingReport = false;
   String? error;
 
   @override
   void initState() {
     super.initState();
     _load();
+
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+
+      if (ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+
+      await NotificationService.instance.openPendingInitialNotification();
+    });
   }
 
   Future<void> _load({String? pick}) async {
     try {
-      final results = await Future.wait([ParentStore.instance.me(), ProgressStore.instance.children()]);
+      final results = await Future.wait([
+        ParentStore.instance.me(),
+        ProgressStore.instance.children(),
+      ]);
       if (!mounted) return;
       final list = results[1] as List<ChildProfile>;
       setState(() {
@@ -54,7 +72,9 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
         children = list;
         error = null;
       });
-      final picked = list.where((c) => c.id == (pick ?? child?.id)).firstOrNull ?? list.firstOrNull;
+      final picked =
+          list.where((c) => c.id == (pick ?? child?.id)).firstOrNull ??
+          list.firstOrNull;
       if (picked != null) {
         await _open(picked);
       } else {
@@ -104,7 +124,9 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
     final childId = result['childId'];
     await _load(pick: childId is String ? childId : null);
     if (!mounted) return;
-    if (result['findTherapist'] == true) openParentTab(context, ParentTab.therapist, from: ParentTab.home);
+    if (result['findTherapist'] == true) {
+      openParentTab(context, ParentTab.therapist, from: ParentTab.home);
+    }
   }
 
   Future<void> _playAs(ChildProfile picked) async {
@@ -115,10 +137,16 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
     if (uid != null) {
       try {
         final doc = await FirebaseFirestore.instance
-            .collection('users').doc(uid).collection('children').doc(picked.id).get();
+            .collection('users')
+            .doc(uid)
+            .collection('children')
+            .doc(picked.id)
+            .get();
         final path = (doc.data()?['childPhotoPath'] ?? '').toString().trim();
         if (path.isNotEmpty) {
-          photo = await Supabase.instance.client.storage.from('child-photos').download(path);
+          photo = await Supabase.instance.client.storage
+              .from('child-photos')
+              .download(path);
         }
       } catch (e) {
         debugPrint('[Parent] could not load kid photo: $e');
@@ -179,38 +207,71 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
           children: [
             Text(
               _greeting,
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.white70),
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: Colors.white70,
+              ),
             ),
             Text(
               name.isEmpty ? 'Welcome 👋' : '$name 👋',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: Colors.white),
+              style: const TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                color: Colors.white,
+              ),
             ),
           ],
         ),
         trailing: Row(
           children: [
-            ParentHeaderButton(Icons.notifications_none_rounded, onTap: () => _tell('No new notifications.')),
+            NotificationBadge(
+              child: ParentHeaderButton(
+                Icons.notifications_none_rounded,
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const NotificationScreen(),
+                    ),
+                  );
+                },
+              ),
+            ),
             const SizedBox(width: 8),
             GestureDetector(
-              onTap: () => openParentTab(context, ParentTab.profile, from: ParentTab.home),
+              onTap: () => openParentTab(
+                context,
+                ParentTab.profile,
+                from: ParentTab.home,
+              ),
               child: _ParentHomePhoto(name: name),
             ),
           ],
         ),
         below: children.isEmpty && isLoading
             ? null
-            : ParentChildPicker(children: children, selectedId: child?.id, onSelect: _open, onAdd: _addChild),
+            : ParentChildPicker(
+                children: children,
+                selectedId: child?.id,
+                onSelect: _open,
+                onAdd: _addChild,
+              ),
       ),
       children: [
         _FreeTalkCard(
-          onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ParentAiChatScreen())),
+          onTap: () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const ParentAiChatScreen()),
+          ),
         ),
         if (isLoading)
           const Padding(
             padding: EdgeInsets.all(40),
-            child: Center(child: CircularProgressIndicator(color: ParentColors.purple)),
+            child: Center(
+              child: CircularProgressIndicator(color: ParentColors.purple),
+            ),
           )
         else if (error != null)
           ParentCard(
@@ -239,8 +300,14 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      child?.targetSound == null ? 'Practice tip' : 'Tip for /${child!.targetSound}/',
-                      style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: ParentColors.ink),
+                      child?.targetSound == null
+                          ? 'Practice tip'
+                          : 'Tip for /${child!.targetSound}/',
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                        color: ParentColors.ink,
+                      ),
                     ),
                     const SizedBox(height: 2),
                     Text(
@@ -255,7 +322,11 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
                     const SizedBox(height: 4),
                     const Text(
                       'General suggestion, not a diagnosis.',
-                      style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w500, color: ParentColors.soft),
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w500,
+                        color: ParentColors.soft,
+                      ),
                     ),
                   ],
                 ),
@@ -268,32 +339,54 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
   }
 
   Future<void> _generateReport() async {
+    if (_isGeneratingReport) return;
     final selectedChild = child;
     if (selectedChild == null) {
       _tell('Please select a child first.');
       return;
     }
 
+    final parentUid = FirebaseAuth.instance.currentUser?.uid;
+    if (parentUid == null) {
+      _tell('Please sign in first.');
+      return;
+    }
+
+    setState(() => _isGeneratingReport = true);
     try {
-      // Reload sessions so the PDF includes the latest completed practices.
-      final sessions = await ProgressStore.instance.sessions(
-        childId: selectedChild.id,
-      );
-      if (!mounted) return;
+      final period = await selectReportPeriod(context);
+      if (!mounted || period == null) return;
+      if (child?.id != selectedChild.id ||
+          FirebaseAuth.instance.currentUser?.uid != parentUid) {
+        _tell('Your selected child or sign-in changed. Please try again.');
+        return;
+      }
+
+      // The period-aware PDF generator reloads practice sessions and therapist
+      // feedback directly from Firestore within the selected dates.
       await generateChildProgressPdf(
         childId: selectedChild.id,
         childName: selectedChild.name,
         targetSound: selectedChild.targetSound,
-        report: ParentReport(sessions),
+        report: report ?? ParentReport(const <SessionRecord>[]),
+        period: period,
       );
     } catch (e) {
       if (!mounted) return;
       _tell('Unable to generate progress report: $e');
+    } finally {
+      if (mounted) setState(() => _isGeneratingReport = false);
     }
   }
 
   Widget _buildActions() {
-    Widget action(IconData icon, String title, String sub, Color color, VoidCallback onTap) => Expanded(
+    Widget action(
+      IconData icon,
+      String title,
+      String sub,
+      Color color,
+      VoidCallback onTap,
+    ) => Expanded(
       child: GestureDetector(
         onTap: onTap,
         child: Container(
@@ -310,11 +403,19 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
               const SizedBox(height: 10),
               Text(
                 title,
-                style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: ParentColors.ink),
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w800,
+                  color: ParentColors.ink,
+                ),
               ),
               Text(
                 sub,
-                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: ParentColors.soft),
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: ParentColors.soft,
+                ),
               ),
             ],
           ),
@@ -333,10 +434,20 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
                 'Progress',
                 'Scores & details',
                 ParentColors.purple,
-                () => openParentTab(context, ParentTab.progress, from: ParentTab.home),
+                () => openParentTab(
+                  context,
+                  ParentTab.progress,
+                  from: ParentTab.home,
+                ),
               ),
               const SizedBox(width: 10),
-              action(Icons.child_care_rounded, 'Children', 'Add a child', const Color(0xFF1E88E5), _addChild),
+              action(
+                Icons.child_care_rounded,
+                'Children',
+                'Add a child',
+                const Color(0xFF1E88E5),
+                _addChild,
+              ),
             ],
           ),
           const SizedBox(height: 10),
@@ -347,13 +458,17 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
                 'Therapist',
                 'Find & book',
                 const Color(0xFF00897B),
-                () => openParentTab(context, ParentTab.therapist, from: ParentTab.home),
+                () => openParentTab(
+                  context,
+                  ParentTab.therapist,
+                  from: ParentTab.home,
+                ),
               ),
               const SizedBox(width: 10),
               action(
                 Icons.picture_as_pdf_rounded,
                 'Report',
-                'Generate PDF',
+                _isGeneratingReport ? 'Preparing PDF...' : 'Choose date range',
                 const Color(0xFFF57C00),
                 _generateReport,
               ),
@@ -369,35 +484,44 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const ParentSectionTitle('Upcoming sessions', icon: Icons.event_rounded),
+          Row(
+            children: [
+              const Expanded(
+                child: ParentSectionTitle(
+                  'Upcoming sessions',
+                  icon: Icons.event_rounded,
+                ),
+              ),
+              TextButton.icon(
+                onPressed: () {
+                  Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const AppointmentHistoryScreen(
+                        therapist: false,
+                      ),
+                    ),
+                  );
+                },
+                icon: const Icon(
+                  Icons.history_rounded,
+                  size: 19,
+                ),
+                label: const Text('History'),
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xFF8154AA),
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 8),
           ParentUpcomingAppointments(
             childId: child?.id,
-            onJoinCall: (context, appointmentId) async {
-              final callId = await VideoCallService.startCall(
-                appointmentId: appointmentId,
-              );
-
-              if (!context.mounted) return;
-
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text('Calling therapist... Call ID: $callId'),
-                ),
-              );
-            },
           ),
         ],
       ),
     );
   }
 
-  static String _sessionTime(DateTime d) {
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    final hour = d.hour % 12 == 0 ? 12 : d.hour % 12;
-    return '${d.day} ${months[d.month - 1]} ${d.year} · $hour:${d.minute.toString().padLeft(2, '0')} '
-        '${d.hour >= 12 ? 'PM' : 'AM'}';
-  }
 }
 
 /// Free Talk (AI): the first thing on Home.
@@ -420,15 +544,26 @@ class _FreeTalkCard extends StatelessWidget {
             end: Alignment.bottomRight,
           ),
           borderRadius: BorderRadius.circular(22),
-          boxShadow: const [BoxShadow(color: Color(0x33F5B700), blurRadius: 14, offset: Offset(0, 6))],
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x33F5B700),
+              blurRadius: 14,
+              offset: Offset(0, 6),
+            ),
+          ],
         ),
         child: Row(
           children: [
             Container(
               width: 62,
               height: 62,
-              decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
-              child: const Center(child: Text('🤖', style: TextStyle(fontSize: 34))),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                shape: BoxShape.circle,
+              ),
+              child: const Center(
+                child: Text('🤖', style: TextStyle(fontSize: 34)),
+              ),
             ),
             const SizedBox(width: 14),
             Expanded(
@@ -437,25 +572,47 @@ class _FreeTalkCard extends StatelessWidget {
                 children: [
                   const Text(
                     'Free Talk (AI)',
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: ParentColors.ink),
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                      color: ParentColors.ink,
+                    ),
                   ),
                   const SizedBox(height: 2),
                   const Text(
                     'Ask anything about your child\'s speech, any time.',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF5A4A2E)),
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF5A4A2E),
+                    ),
                   ),
                   const SizedBox(height: 10),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    decoration: BoxDecoration(color: ParentColors.ink, borderRadius: BorderRadius.circular(20)),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: ParentColors.ink,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
                     child: const Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.chat_bubble_rounded, color: Colors.white, size: 15),
+                        Icon(
+                          Icons.chat_bubble_rounded,
+                          color: Colors.white,
+                          size: 15,
+                        ),
                         SizedBox(width: 6),
                         Text(
                           'Start chat',
-                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: Colors.white),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                          ),
                         ),
                       ],
                     ),
@@ -480,7 +637,11 @@ class _NoChildCard extends StatelessWidget {
     return ParentCard(
       child: Row(
         children: [
-          const ParentIconBox(Icons.child_care_rounded, Color(0xFF1E88E5), size: 48),
+          const ParentIconBox(
+            Icons.child_care_rounded,
+            Color(0xFF1E88E5),
+            size: 48,
+          ),
           const SizedBox(width: 12),
           const Expanded(
             child: Column(
@@ -488,18 +649,30 @@ class _NoChildCard extends StatelessWidget {
               children: [
                 Text(
                   'Add your child',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: ParentColors.ink),
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: ParentColors.ink,
+                  ),
                 ),
                 Text(
                   'Create a profile to start practicing and see their progress.',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: ParentColors.soft),
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: ParentColors.soft,
+                  ),
                 ),
               ],
             ),
           ),
           IconButton(
             onPressed: onAdd,
-            icon: const Icon(Icons.add_circle_rounded, color: ParentColors.purple, size: 32),
+            icon: const Icon(
+              Icons.add_circle_rounded,
+              color: ParentColors.purple,
+              size: 32,
+            ),
           ),
         ],
       ),
@@ -514,16 +687,29 @@ class _ChildCard extends StatelessWidget {
   final bool isOpening;
   final VoidCallback onPlay;
 
-  const _ChildCard({required this.child, required this.report, required this.isOpening, required this.onPlay});
+  const _ChildCard({
+    required this.child,
+    required this.report,
+    required this.isOpening,
+    required this.onPlay,
+  });
 
   @override
   Widget build(BuildContext context) {
     final r = report;
     final now = DateTime.now();
-    final today = r?.sessions.where((s) => DateUtils.isSameDay(s.finishedAt, now)).toList() ?? const [];
-    final minutes = today.fold(Duration.zero, (sum, s) => sum + s.time).inMinutes;
+    final today =
+        r?.sessions
+            .where((s) => DateUtils.isSameDay(s.finishedAt, now))
+            .toList() ??
+        const [];
+    final minutes = today
+        .fold(Duration.zero, (total, s) => total + s.time)
+        .inMinutes;
     final week = r?.thisWeek;
-    final streak = r == null ? 0 : ProgressData.fromSessions(r.sessions).dayStreak;
+    final streak = r == null
+        ? 0
+        : ProgressData.fromSessions(r.sessions).dayStreak;
     final weak = r?.needsAttention.firstOrNull;
 
     Widget stat(String value, String label, {Color? color}) => Expanded(
@@ -533,14 +719,22 @@ class _ChildCard extends StatelessWidget {
             fit: BoxFit.scaleDown,
             child: Text(
               value,
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: color ?? ParentColors.ink),
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+                color: color ?? ParentColors.ink,
+              ),
             ),
           ),
           const SizedBox(height: 2),
           Text(
             label,
             textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: ParentColors.soft),
+            style: const TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+              color: ParentColors.soft,
+            ),
           ),
         ],
       ),
@@ -548,7 +742,9 @@ class _ChildCard extends StatelessWidget {
 
     final details = [
       if (child.age != null) '${child.age} years',
-      child.targetSound == null ? 'No target sound' : 'Target sound /${child.targetSound}/',
+      child.targetSound == null
+          ? 'No target sound'
+          : 'Target sound /${child.targetSound}/',
     ].join(' · ');
 
     return ParentCard(
@@ -564,16 +760,28 @@ class _ChildCard extends StatelessWidget {
                   children: [
                     Text(
                       child.name,
-                      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: ParentColors.ink),
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                        color: ParentColors.ink,
+                      ),
                     ),
                     Text(
                       details,
-                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: ParentColors.soft),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: ParentColors.soft,
+                      ),
                     ),
                   ],
                 ),
               ),
-              if (streak > 0) ParentPill('🔥 $streak ${streak == 1 ? 'day' : 'days'}', const Color(0xFFF57C00)),
+              if (streak > 0)
+                ParentPill(
+                  '🔥 $streak ${streak == 1 ? 'day' : 'days'}',
+                  const Color(0xFFF57C00),
+                ),
             ],
           ),
           const Padding(
@@ -590,16 +798,23 @@ class _ChildCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 stat('${today.length}', 'sessions\ntoday'),
-                stat(minutes < 1 && today.isNotEmpty ? '<1 min' : '$minutes min', 'practice\ntoday'),
+                stat(
+                  minutes < 1 && today.isNotEmpty ? '<1 min' : '$minutes min',
+                  'practice\ntoday',
+                ),
                 stat(
                   week?.speaking == null ? '—' : '${week!.speaking}%',
                   'speaking\nthis week',
-                  color: week?.speaking == null ? null : ScoreBand.colorFor(week!.speaking!),
+                  color: week?.speaking == null
+                      ? null
+                      : ScoreBand.colorFor(week!.speaking!),
                 ),
                 stat(
                   week?.games == null ? '—' : '${week!.games}%',
                   'games\nthis week',
-                  color: week?.games == null ? null : ScoreBand.colorFor(week!.games!),
+                  color: week?.games == null
+                      ? null
+                      : ScoreBand.colorFor(week!.games!),
                 ),
               ],
             ),
@@ -610,27 +825,45 @@ class _ChildCard extends StatelessWidget {
                 context,
                 MaterialPageRoute(
                   builder: (_) => ProgressDetailScreen(
-                    report: r!.detail(level: weak.level, topic: weak.level == 'Game' ? weak.topic : null),
+                    report: r!.detail(
+                      level: weak.level,
+                      topic: weak.level == 'Game' ? weak.topic : null,
+                    ),
                     childName: child.name,
                   ),
                 ),
               ),
               child: Container(
                 padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(color: const Color(0xFFFFEBEE), borderRadius: BorderRadius.circular(14)),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFEBEE),
+                  borderRadius: BorderRadius.circular(14),
+                ),
                 child: Row(
                   children: [
-                    const Icon(Icons.priority_high_rounded, color: ScoreBand.lowColor, size: 18),
+                    const Icon(
+                      Icons.priority_high_rounded,
+                      color: ScoreBand.lowColor,
+                      size: 18,
+                    ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
                         'Needs attention: ${weak.label.split(' · ').last} (${weak.score}%)',
-                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: ParentColors.ink),
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: ParentColors.ink,
+                        ),
                       ),
                     ),
                     const Text(
                       'View',
-                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: ParentColors.purple),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                        color: ParentColors.purple,
+                      ),
                     ),
                   ],
                 ),
@@ -646,7 +879,10 @@ class _ChildCard extends StatelessWidget {
                   ? const SizedBox(
                       width: 18,
                       height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
                     )
                   : const Icon(Icons.sports_esports_rounded),
               label: Text(
@@ -657,11 +893,18 @@ class _ChildCard extends StatelessWidget {
               style: ElevatedButton.styleFrom(
                 backgroundColor: ParentColors.purple,
                 foregroundColor: Colors.white,
-                disabledBackgroundColor: ParentColors.purple.withValues(alpha: 0.6),
+                disabledBackgroundColor: ParentColors.purple.withValues(
+                  alpha: 0.6,
+                ),
                 disabledForegroundColor: Colors.white,
                 padding: const EdgeInsets.symmetric(vertical: 12),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                textStyle: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ),
           ),
@@ -670,7 +913,6 @@ class _ChildCard extends StatelessWidget {
     );
   }
 }
-
 
 /// Reads the parent's private photo using their own authenticated session.
 class _ParentHomePhoto extends StatelessWidget {
@@ -683,25 +925,38 @@ class _ParentHomePhoto extends StatelessWidget {
     Widget fallback() => CircleAvatar(
       radius: 19,
       backgroundColor: ParentColors.yellow,
-      child: Text(name.isEmpty ? '?' : name[0].toUpperCase(),
-        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: ParentColors.purpleDark)),
+      child: Text(
+        name.isEmpty ? '?' : name[0].toUpperCase(),
+        style: const TextStyle(
+          fontSize: 16,
+          fontWeight: FontWeight.w800,
+          color: ParentColors.purpleDark,
+        ),
+      ),
     );
     if (uid == null) return fallback();
     return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-      stream: FirebaseFirestore.instance.collection('users').doc(uid).snapshots(),
+      stream: FirebaseFirestore.instance
+          .collection('users')
+          .doc(uid)
+          .snapshots(),
       builder: (context, snapshot) {
-        final path = (snapshot.data?.data()?['parentPhotoPath'] ?? '').toString().trim();
+        final path = (snapshot.data?.data()?['parentPhotoPath'] ?? '')
+            .toString()
+            .trim();
         if (path.isEmpty) return fallback();
         return FutureBuilder<String>(
           key: ValueKey('parent-$path'),
-          future: Supabase.instance.client.storage.from('parent-photos').createSignedUrl(path, 3600),
+          future: Supabase.instance.client.storage
+              .from('parent-photos')
+              .createSignedUrl(path, 3600),
           builder: (context, signed) {
             if (!signed.hasData) return fallback();
             return CircleAvatar(
               radius: 19,
               backgroundColor: ParentColors.yellow,
               backgroundImage: NetworkImage(signed.data!),
-              onBackgroundImageError: (_, __) {},
+              onBackgroundImageError: (_, _) {},
             );
           },
         );
@@ -723,22 +978,28 @@ class _HomeChildPhoto extends StatelessWidget {
     if (uid == null) return fallback();
     return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
       key: ValueKey('child-doc-${child.id}'),
-      stream: FirebaseFirestore.instance.collection('users').doc(uid)
-          .collection('children').doc(child.id).snapshots(),
+      stream: FirebaseFirestore.instance
+          .collection('users')
+          .doc(uid)
+          .collection('children')
+          .doc(child.id)
+          .snapshots(),
       builder: (context, snapshot) {
         final data = snapshot.data?.data() ?? <String, dynamic>{};
         final path = (data['childPhotoPath'] ?? '').toString().trim();
         if (path.isEmpty) return fallback();
         return FutureBuilder<String>(
           key: ValueKey('child-photo-$path'),
-          future: Supabase.instance.client.storage.from('child-photos').createSignedUrl(path, 3600),
+          future: Supabase.instance.client.storage
+              .from('child-photos')
+              .createSignedUrl(path, 3600),
           builder: (context, signed) {
             if (!signed.hasData) return fallback();
             return CircleAvatar(
               radius: radius,
               backgroundColor: ParentColors.yellow,
               backgroundImage: NetworkImage(signed.data!),
-              onBackgroundImageError: (_, __) {},
+              onBackgroundImageError: (_, _) {},
             );
           },
         );

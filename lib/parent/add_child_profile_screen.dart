@@ -3,7 +3,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'dart:typed_data';
-import 'dart:convert';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import '../services/supabase_auth_service.dart';
 
 import 'widgets/parent_form.dart';
 import 'widgets/parent_ui.dart';
@@ -26,6 +27,7 @@ class _AddChildProfileScreenState extends State<AddChildProfileScreen> {
   String? _targetSound;
   final Set<String> _goals = {};
   bool _saving = false;
+  String? _pendingChildId;
   Uint8List? _photoBytes;
 
   Future<void> _choosePhoto() async {
@@ -92,6 +94,7 @@ class _AddChildProfileScreenState extends State<AddChildProfileScreen> {
       '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
 
   Future<void> _save() async {
+    if (_saving) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
     if (_birthDate == null) {
       _showMessage('Please select the child\'s birth date.');
@@ -118,17 +121,41 @@ class _AddChildProfileScreenState extends State<AddChildProfileScreen> {
     setState(() => _saving = true);
     try {
       final children = FirebaseFirestore.instance.collection('users').doc(uid).collection('children');
-      final childRef = children.doc();
+      // Keep the same child ID if an upload fails and the parent retries.
+      final childRef = children.doc(_pendingChildId ??= children.doc().id);
+      final saved = await childRef.get();
+      if (saved.exists) {
+        if (mounted) await _showSuccess(childRef.id);
+        return;
+      }
       // Query first for a friendly limit check. Firestore rules should also
       // enforce authorization; a server-side limit is needed for strict enforcement.
       final existing = await children.limit(5).get();
       if (existing.docs.length >= 5) {
         throw StateError('Maximum 5 children per parent.');
       }
-      // A small JPEG thumbnail is stored directly in the child document.
-      // Base64 increases size by about 33%; keep it well under Firestore's
-      // 1 MiB document limit. No Firebase Storage or billing is required.
-      final String? photoBase64 = _photoBytes == null ? null : base64Encode(_photoBytes!);
+      // Only the image goes to Supabase. Firestore stores the object path.
+      String? childPhotoPath;
+      final photo = _photoBytes;
+      if (photo != null) {
+        await SupabaseAuthService.enableSupabaseAccess();
+        if (FirebaseAuth.instance.currentUser?.uid != uid) {
+          throw StateError('Account changed. Please sign in again.');
+        }
+        final path = '$uid/${childRef.id}/profile.jpg';
+        await Supabase.instance.client.storage.from('child-photos').uploadBinary(
+          path,
+          photo,
+          fileOptions: const FileOptions(
+            contentType: 'image/jpeg',
+            upsert: true,
+          ),
+        );
+        childPhotoPath = path;
+      }
+      if (FirebaseAuth.instance.currentUser?.uid != uid) {
+        throw StateError('Account changed. Please sign in again.');
+      }
       await childRef.set({
         'parentId': uid,
         'name': _name.text.trim(),
@@ -141,8 +168,7 @@ class _AddChildProfileScreenState extends State<AddChildProfileScreen> {
         'therapyGoals': _goals.toList()..sort(),
         'targetSound': _targetSound,
         'primaryTherapistId': null,
-        'photoBase64': photoBase64,
-        'photoMimeType': photoBase64 == null ? null : 'image/jpeg',
+        'childPhotoPath': childPhotoPath,
         'createdAt': FieldValue.serverTimestamp(),
       });
       if (!mounted) return;

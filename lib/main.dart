@@ -8,12 +8,16 @@ import 'intermediate/intermediate_page.dart';
 import 'special_sound/specialsound_page.dart';
 import 'game_page.dart';
 import 'profile_page.dart';
+import 'shared/foreground_notification_banner.dart';
 import 'parent/splash_screen.dart';
 import 'services/current_kid.dart';
 import 'package:talkiepal/widgets/kids_bottom_nav.dart';
 import 'package:talkiepal/progress_page.dart';
 import 'package:talkiepal/parent/parent_home_screen.dart';
 import 'package:talkiepal/widgets/parental_gate.dart';
+import 'services/notification_service.dart';
+import 'services/app_mode_observer.dart';
+import 'services/notification_navigation_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -27,15 +31,18 @@ void main() async {
   );
   await Supabase.initialize(
     url: 'https://lnmpyghuwmvbggjvbirs.supabase.co',
-    anonKey: 'sb_publishable_4kXDW835pb1iYXUv-XgQGg_TT2GeSCp',
+    publishableKey: 'sb_publishable_4kXDW835pb1iYXUv-XgQGg_TT2GeSCp',
     accessToken: () async {
       final user = FirebaseAuth.instance.currentUser;
       if (user == null) return null;
       return user.getIdToken();
     },
   );
+  await NotificationService.instance.initialize();
   runApp(const MyApp());
 }
+
+final AppModeObserver appModeObserver = AppModeObserver();
 
 class MyApp extends StatelessWidget {
   const MyApp({super.key});
@@ -45,10 +52,20 @@ class MyApp extends StatelessWidget {
     return MaterialApp(
       title: 'TalkiePal',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        fontFamily: 'Poppins',
-        primarySwatch: Colors.purple,
-      ),
+
+      // Global notification navigation
+      navigatorKey: NotificationNavigationService.instance.navigatorKey,
+
+      builder: (context, child) {
+        return ForegroundNotificationBanner(
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
+
+      navigatorObservers: [appModeObserver],
+
+      theme: ThemeData(fontFamily: 'Poppins', primarySwatch: Colors.purple),
+
       home: const SplashScreen(),
     );
   }
@@ -56,14 +73,15 @@ class MyApp extends StatelessWidget {
 
 class HomePage extends StatefulWidget {
   final String? selectedKidName;
-  
+
   const HomePage({super.key, this.selectedKidName});
 
   @override
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin {
+class _HomePageState extends State<HomePage>
+    with SingleTickerProviderStateMixin {
   late AnimationController _waveController;
 
   @override
@@ -89,103 +107,115 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
   Widget build(BuildContext context) {
     final kidName = widget.selectedKidName ?? CurrentKid.name ?? "Khairulmissa";
 
-        return PopScope(
+    return PopScope(
       canPop: false,
       child: Scaffold(
-      backgroundColor: _cream,
-      body: Stack(
-        children: [
-          // Soft coloured circles in the background
-          Positioned(top: -60, right: -40, child: _buildBlob(180, const Color(0xFFFFE0F0))),
-          Positioned(top: 260, left: -70, child: _buildBlob(150, const Color(0xFFDDF5E3))),
-          Positioned(bottom: 120, right: -60, child: _buildBlob(170, const Color(0xFFE3EEFF))),
-          SafeArea(
-            child: Column(
-              children: [
-                Expanded(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _buildHeader(kidName),
-                        const SizedBox(height: 18),
-                        _buildHeroBanner(),
-                        const SizedBox(height: 26),
-                        const Row(
-                          children: [
-                            Text('🦖', style: TextStyle(fontSize: 26)),
-                            SizedBox(width: 8),
-                            Text(
-                              'Choose Your Level',
-                              style: TextStyle(
-                                fontSize: 22,
-                                fontWeight: FontWeight.w900,
-                                color: _purple,
+        backgroundColor: _cream,
+        body: Stack(
+          children: [
+            // Soft coloured circles in the background
+            Positioned(
+              top: -60,
+              right: -40,
+              child: _buildBlob(180, const Color(0xFFFFE0F0)),
+            ),
+            Positioned(
+              top: 260,
+              left: -70,
+              child: _buildBlob(150, const Color(0xFFDDF5E3)),
+            ),
+            Positioned(
+              bottom: 120,
+              right: -60,
+              child: _buildBlob(170, const Color(0xFFE3EEFF)),
+            ),
+            SafeArea(
+              child: Column(
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _buildHeader(kidName),
+                          const SizedBox(height: 18),
+                          _buildHeroBanner(),
+                          const SizedBox(height: 26),
+                          const Row(
+                            children: [
+                              Text('🦖', style: TextStyle(fontSize: 26)),
+                              SizedBox(width: 8),
+                              Text(
+                                'Choose Your Level',
+                                style: TextStyle(
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w900,
+                                  color: _purple,
+                                ),
                               ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                        const Text(
-                          'Pick a dino friend to play with!',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: _softPurple,
+                            ],
                           ),
-                        ),
-                        const SizedBox(height: 16),
-                        _buildLevelCard(
-                          letter: 'A',
-                          title: 'Beginner',
-                          subtitle: '🍎 First words',
-                          imagePath: 'lib/assets/images/bg_beginner4.png',
-                          color: const Color(0xFF4CAF50),
-                          darkColor: const Color(0xFF2E7D32),
-                          page: const BeginnerPage(),
-                        ),
-                        const SizedBox(height: 16),
-                        _buildLevelCard(
-                          letter: 'B',
-                          title: 'Pre Intermediate',
-                          subtitle: '💬 Short phrases',
-                          imagePath: 'lib/assets/images/bg_pre_inter2.png',
-                          color: const Color(0xFF42A5F5),
-                          darkColor: const Color(0xFF1565C0),
-                          page: const PreIntermediatePage(),
-                        ),
-                        const SizedBox(height: 16),
-                        _buildLevelCard(
-                          letter: 'C',
-                          title: 'Intermediate',
-                          subtitle: '❓ Fun questions',
-                          imagePath: 'lib/assets/images/bg_inter2.png',
-                          color: const Color(0xFFFF8A3D),
-                          darkColor: const Color(0xFFD84315),
-                          page: const IntermediatePage(),
-                        ),
-                        const SizedBox(height: 16),
-                        _buildLevelCard(
-                          letter: 'D',
-                          title: 'Special Sound',
-                          subtitle: '🎤 Tricky sounds',
-                          imagePath: 'lib/assets/images/bg_ss3.png',
-                          color: const Color(0xFFD81B8C),
-                          darkColor: const Color(0xFF9C1361),
-                          page: const SpecialSoundPage(),
-                        ),
-                        const SizedBox(height: 10),
-                      ],
+                          const SizedBox(height: 4),
+                          const Text(
+                            'Pick a dino friend to play with!',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: _softPurple,
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          _buildLevelCard(
+                            letter: 'A',
+                            title: 'Beginner',
+                            subtitle: '🍎 First words',
+                            imagePath: 'lib/assets/images/bg_beginner4.png',
+                            color: const Color(0xFF4CAF50),
+                            darkColor: const Color(0xFF2E7D32),
+                            page: const BeginnerPage(),
+                          ),
+                          const SizedBox(height: 16),
+                          _buildLevelCard(
+                            letter: 'B',
+                            title: 'Pre Intermediate',
+                            subtitle: '💬 Short phrases',
+                            imagePath: 'lib/assets/images/bg_pre_inter2.png',
+                            color: const Color(0xFF42A5F5),
+                            darkColor: const Color(0xFF1565C0),
+                            page: const PreIntermediatePage(),
+                          ),
+                          const SizedBox(height: 16),
+                          _buildLevelCard(
+                            letter: 'C',
+                            title: 'Intermediate',
+                            subtitle: '❓ Fun questions',
+                            imagePath: 'lib/assets/images/bg_inter2.png',
+                            color: const Color(0xFFFF8A3D),
+                            darkColor: const Color(0xFFD84315),
+                            page: const IntermediatePage(),
+                          ),
+                          const SizedBox(height: 16),
+                          _buildLevelCard(
+                            letter: 'D',
+                            title: 'Special Sound',
+                            subtitle: '🎤 Tricky sounds',
+                            imagePath: 'lib/assets/images/bg_ss3.png',
+                            color: const Color(0xFFD81B8C),
+                            darkColor: const Color(0xFF9C1361),
+                            page: const SpecialSoundPage(),
+                          ),
+                          const SizedBox(height: 10),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-                _buildBottomNav(),
-              ],
+                  _buildBottomNav(),
+                ],
+              ),
             ),
-          ),
-        ],
-      ),
+          ],
+        ),
       ),
     );
   }
@@ -198,7 +228,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     );
   }
 
-    Future<void> _openParentDashboard() async {
+  Future<void> _openParentDashboard() async {
     final passed = await showParentalGate(context);
     if (!passed || !mounted) return;
     Navigator.push(
@@ -209,7 +239,6 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
       ),
     );
   }
-
 
   Widget _buildHeader(String kidName) {
     return Row(
@@ -257,8 +286,8 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
         ),
         const SizedBox(width: 12),
         // Profile button (switch to parent profile)
-                // Profile button (switch to parent page)
-                GestureDetector(
+        // Profile button (switch to parent page)
+        GestureDetector(
           onTap: _openParentDashboard,
           child: Container(
             width: 54,
@@ -268,17 +297,25 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
               shape: BoxShape.circle,
               border: Border.all(color: Colors.white, width: 3),
               boxShadow: const [
-                BoxShadow(color: Color(0x22000000), blurRadius: 8, offset: Offset(0, 3)),
+                BoxShadow(
+                  color: Color(0x22000000),
+                  blurRadius: 8,
+                  offset: Offset(0, 3),
+                ),
               ],
             ),
-            child: const Icon(Icons.person_rounded, size: 30, color: Color(0xFF8B5E9E)),
+            child: const Icon(
+              Icons.person_rounded,
+              size: 30,
+              color: Color(0xFF8B5E9E),
+            ),
           ),
         ),
       ],
     );
   }
 
-    Widget _buildHeroBanner() {
+  Widget _buildHeroBanner() {
     return AspectRatio(
       aspectRatio: 1672 / 941,
       child: Container(
@@ -290,7 +327,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
             BoxShadow(color: Color(0xFF7E57C2), offset: Offset(0, 6)),
           ],
           image: const DecorationImage(
-            image: AssetImage('lib/assets/images/background_talkiepal_kotak.png'),
+            image: AssetImage(
+              'lib/assets/images/background_talkiepal_kotak.png',
+            ),
             fit: BoxFit.cover,
           ),
         ),
@@ -308,12 +347,21 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                     fontWeight: FontWeight.w900,
                     color: Colors.white,
                     letterSpacing: 1.5,
-                    shadows: [Shadow(color: Color(0x66000000), offset: Offset(0, 3), blurRadius: 6)],
+                    shadows: [
+                      Shadow(
+                        color: Color(0x66000000),
+                        offset: Offset(0, 3),
+                        blurRadius: 6,
+                      ),
+                    ],
                   ),
                 ),
                 Container(
                   margin: const EdgeInsets.only(top: 4),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 3,
+                  ),
                   decoration: BoxDecoration(
                     color: const Color(0xFFFFD54F),
                     borderRadius: BorderRadius.circular(20),
@@ -335,7 +383,13 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                     fontSize: 17,
                     fontWeight: FontWeight.w900,
                     color: Colors.white,
-                    shadows: [Shadow(color: Color(0x88000000), offset: Offset(0, 2), blurRadius: 6)],
+                    shadows: [
+                      Shadow(
+                        color: Color(0x88000000),
+                        offset: Offset(0, 2),
+                        blurRadius: 6,
+                      ),
+                    ],
                   ),
                 ),
               ],
@@ -357,10 +411,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
   }) {
     return GestureDetector(
       onTap: () {
-        Navigator.push(
-          context,
-          MaterialPageRoute(builder: (context) => page),
-        );
+        Navigator.push(context, MaterialPageRoute(builder: (context) => page));
       },
       child: Container(
         height: 118,
@@ -384,7 +435,11 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                 color: Colors.white.withValues(alpha: 0.92),
                 borderRadius: BorderRadius.circular(22),
                 boxShadow: const [
-                  BoxShadow(color: Color(0x22000000), blurRadius: 6, offset: Offset(0, 2)),
+                  BoxShadow(
+                    color: Color(0x22000000),
+                    blurRadius: 6,
+                    offset: Offset(0, 2),
+                  ),
                 ],
               ),
               child: Row(
@@ -397,7 +452,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                     decoration: BoxDecoration(
                       color: color,
                       shape: BoxShape.circle,
-                      boxShadow: [BoxShadow(color: darkColor, offset: const Offset(0, 3))],
+                      boxShadow: [
+                        BoxShadow(color: darkColor, offset: const Offset(0, 3)),
+                      ],
                     ),
                     child: Text(
                       letter,

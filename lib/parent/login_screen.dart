@@ -14,6 +14,7 @@ import 'forgot_password_screen.dart';
 import 'register_screen.dart';
 import 'user_profile_service.dart';
 import 'widgets/entry_ui.dart';
+import '../services/notification_service.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -42,6 +43,24 @@ class _LoginScreenState extends State<LoginScreen> {
     showEntryMessage(context, message);
   }
 
+  Future<void> _clearPreviousSession({
+    bool preserveInitialNotification = false,
+  }) async {
+    if (!preserveInitialNotification) {
+      NotificationService.instance.clearInitialNotification();
+    }
+
+    if (FirebaseAuth.instance.currentUser == null) {
+      return;
+    }
+
+    await NotificationService.instance.removeDeviceToken(
+      preserveInitialNotification: preserveInitialNotification,
+    );
+
+    await FirebaseAuth.instance.signOut();
+  }
+
   Future<void> _completeLogin(User user) async {
     // Preserve existing Firestore role and approval fields.
     await UserProfileService.syncUser(user);
@@ -55,46 +74,75 @@ class _LoginScreenState extends State<LoginScreen> {
 
     if (!mounted) return;
 
-    final role = data['role']
-        ?.toString()
+    final role = data['role']?.toString().toLowerCase().trim();
+
+    final active = data['isActive'] == true;
+
+    final accountStatus = (data['accountStatus'] ?? 'active')
+        .toString()
         .toLowerCase()
         .trim();
 
+    // THERAPIST LOGIN
     if (role == 'therapist') {
-      final active = data['isActive'] == true;
-      final accountStatus = (data['accountStatus'] ?? 'active')
-          .toString()
-          .toLowerCase()
-          .trim();
-
-      // Pending therapists can sign in to complete their profiles.
-      // Suspended or inactive therapists must remain blocked.
       if (!active || accountStatus == 'suspended') {
-        await FirebaseAuth.instance.signOut();
+        await _clearPreviousSession();
+
         if (!mounted) return;
+
         showError('Your therapist account is suspended or inactive.');
         return;
       }
 
+      // Register therapist notification device.
+      await NotificationService.instance.registerDevice();
+
       if (!mounted) return;
+
       Navigator.pushAndRemoveUntil(
         context,
         MaterialPageRoute(
+          settings: const RouteSettings(name: 'therapist_home'),
           builder: (_) => const TherapistDashboard(),
         ),
         (route) => false,
       );
+
       return;
     }
 
+    // PARENT LOGIN
+    if (role == 'parent') {
+      if (!active || accountStatus == 'suspended') {
+        await _clearPreviousSession();
+
+        if (!mounted) return;
+
+        showError('Your parent account is suspended or inactive.');
+        return;
+      }
+
+      // Register parent notification device.
+      await NotificationService.instance.registerDevice();
+
+      if (!mounted) return;
+
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(
+          settings: const RouteSettings(name: 'choose_role'),
+          builder: (_) => const ChooseRoleScreen(),
+        ),
+      );
+
+      return;
+    }
+
+    await _clearPreviousSession();
+
     if (!mounted) return;
 
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(
-        builder: (_) => const ChooseRoleScreen(),
-      ),
-    );
+    showError('Please use the correct login portal.');
   }
 
   // ============================================================
@@ -102,16 +150,16 @@ class _LoginScreenState extends State<LoginScreen> {
   // ============================================================
 
   Future<void> login() async {
-    if (isLoading ||
-        !(formKey.currentState?.validate() ?? false)) {
+    if (isLoading || !(formKey.currentState?.validate() ?? false)) {
       return;
     }
 
     setState(() => isLoading = true);
 
     try {
-      final result =
-          await FirebaseAuth.instance.signInWithEmailAndPassword(
+      await _clearPreviousSession(preserveInitialNotification: true);
+
+      final result = await FirebaseAuth.instance.signInWithEmailAndPassword(
         email: emailController.text.trim(),
         password: passwordController.text,
       );
@@ -122,8 +170,10 @@ class _LoginScreenState extends State<LoginScreen> {
 
       await _completeLogin(result.user!);
     } on FirebaseAuthException catch (e) {
+      NotificationService.instance.clearInitialNotification();
       showError(_firebaseError(e));
     } catch (e) {
+      NotificationService.instance.clearInitialNotification();
       showError('Login failed: $e');
     } finally {
       if (mounted) {
@@ -159,12 +209,11 @@ class _LoginScreenState extends State<LoginScreen> {
         );
       }
 
-      final credential = GoogleAuthProvider.credential(
-        idToken: idToken,
-      );
+      final credential = GoogleAuthProvider.credential(idToken: idToken);
 
-      final result =
-          await FirebaseAuth.instance.signInWithCredential(
+      await _clearPreviousSession(preserveInitialNotification: true);
+
+      final result = await FirebaseAuth.instance.signInWithCredential(
         credential,
       );
 
@@ -174,8 +223,10 @@ class _LoginScreenState extends State<LoginScreen> {
 
       await _completeLogin(result.user!);
     } on FirebaseAuthException catch (e) {
+      NotificationService.instance.clearInitialNotification();
       showError(_firebaseError(e));
     } catch (e) {
+      NotificationService.instance.clearInitialNotification();
       showError('Google sign-in failed: $e');
     } finally {
       if (mounted) {
@@ -195,23 +246,21 @@ class _LoginScreenState extends State<LoginScreen> {
       );
 
       if (result.status == LoginStatus.cancelled) {
+        NotificationService.instance.clearInitialNotification();
         return;
       }
 
-      if (result.status != LoginStatus.success ||
-          result.accessToken == null) {
-        throw StateError(
-          result.message ??
-              'Facebook login was not completed.',
-        );
+      if (result.status != LoginStatus.success || result.accessToken == null) {
+        throw StateError(result.message ?? 'Facebook login was not completed.');
       }
 
       final credential = FacebookAuthProvider.credential(
         result.accessToken!.tokenString,
       );
 
-      final signedIn =
-          await FirebaseAuth.instance.signInWithCredential(
+      await _clearPreviousSession(preserveInitialNotification: true);
+
+      final signedIn = await FirebaseAuth.instance.signInWithCredential(
         credential,
       );
 
@@ -221,8 +270,10 @@ class _LoginScreenState extends State<LoginScreen> {
 
       await _completeLogin(signedIn.user!);
     } on FirebaseAuthException catch (e) {
+      NotificationService.instance.clearInitialNotification();
       showError(_firebaseError(e));
     } catch (e) {
+      NotificationService.instance.clearInitialNotification();
       showError('Facebook sign-in failed: $e');
     } finally {
       if (mounted) {
@@ -251,17 +302,18 @@ class _LoginScreenState extends State<LoginScreen> {
         return 'Too many attempts. Please try again later.';
 
       default:
-        return e.message ??
-            'Authentication failed. Please try again.';
+        return e.message ?? 'Authentication failed. Please try again.';
     }
   }
 
   void openAdminLogin() {
     if (isLoading) return;
+    NotificationService.instance.clearInitialNotification();
 
     Navigator.push(
       context,
       MaterialPageRoute(
+        settings: const RouteSettings(name: 'admin_login'),
         builder: (_) => const AdminLoginScreen(),
       ),
     );
@@ -322,12 +374,11 @@ class _LoginScreenState extends State<LoginScreen> {
               onTap: isLoading
                   ? null
                   : () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) =>
-                              const ForgotPasswordScreen(),
-                        ),
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const ForgotPasswordScreen(),
                       ),
+                    ),
               child: const Padding(
                 padding: EdgeInsets.symmetric(vertical: 4),
                 child: Text(
@@ -345,11 +396,7 @@ class _LoginScreenState extends State<LoginScreen> {
           const SizedBox(height: 18),
 
           // LOGIN BUTTON
-          EntryButton(
-            label: 'Log in',
-            onPressed: login,
-            busy: isLoading,
-          ),
+          EntryButton(label: 'Log in', onPressed: login, busy: isLoading),
 
           const SizedBox(height: 24),
 
@@ -368,12 +415,17 @@ class _LoginScreenState extends State<LoginScreen> {
             link: 'Create account',
             onTap: isLoading
                 ? null
-                : () => Navigator.push(
+                : () {
+                    NotificationService.instance.clearInitialNotification();
+
+                    Navigator.push(
                       context,
                       MaterialPageRoute(
+                        settings: const RouteSettings(name: 'register'),
                         builder: (_) => const RegisterScreen(),
                       ),
-                    ),
+                    );
+                  },
           ),
 
           const SizedBox(height: 12),

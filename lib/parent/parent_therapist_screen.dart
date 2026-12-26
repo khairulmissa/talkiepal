@@ -1,8 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'dart:convert';
-import 'package:http/http.dart' as http;
+import '../shared/assigned_homework_list.dart';
 import 'parent_video_call_screen.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:talkiepal/services/progress_store.dart';
@@ -10,6 +9,7 @@ import 'widgets/parent_ui.dart';
 import 'parent_therapist_chat_screen.dart';
 import 'parent_book_appointment_screen.dart';
 import 'parent_upcoming_appointments.dart';
+import '../services/video_call_service.dart';
 
 class ParentTherapistScreen extends StatefulWidget {
   const ParentTherapistScreen({super.key});
@@ -25,6 +25,7 @@ class _ParentTherapistScreenState extends State<ParentTherapistScreen> {
   final _search = TextEditingController();
   String _filter = 'All';
   bool _saving = false;
+  bool _syncingAssignments = false;
   String? _selectedChildId;
   late final Future<List<ChildProfile>> _childrenFuture;
 
@@ -36,47 +37,95 @@ class _ParentTherapistScreenState extends State<ParentTherapistScreen> {
     _syncExistingAssignments();
   }
 
-  Future<void> _syncExistingAssignments() async {
+  Future<void> _syncExistingAssignments({bool notify = false}) async {
+    if (_syncingAssignments) return;
     final parentUid = FirebaseAuth.instance.currentUser?.uid;
     if (parentUid == null) return;
+    setState(() => _syncingAssignments = true);
+    var failed = 0;
     try {
       final db = FirebaseFirestore.instance;
       final children = await db.collection('users').doc(parentUid)
           .collection('children').get();
+      final parent = (await db.collection('users').doc(parentUid).get()).data();
+      final parentName = _value(parent ?? {}, 'username',
+          _value(parent ?? {}, 'name', FirebaseAuth.instance.currentUser?.displayName ?? 'Parent'));
+      // Query existing records by owner; reading a missing individual assignment
+      // is denied by the existing rules, which rely on resource.data.
+      final existingAssignments = await db.collection('therapist_assignments')
+          .where('parentUid', isEqualTo: parentUid).get();
+      final existingById = {for (final doc in existingAssignments.docs) doc.id: doc.data()};
       for (final childDoc in children.docs) {
         final child = childDoc.data();
-        final therapistUid = (child['assignedTherapistId'] ?? '').toString().trim();
+        final primary = (child['primaryTherapistId'] ?? '').toString().trim();
+        final assigned = (child['assignedTherapistId'] ?? '').toString().trim();
+        if (primary.isNotEmpty && assigned.isNotEmpty && primary != assigned) {
+          debugPrint('Conflicting therapist IDs for ${childDoc.id}; reassign manually.');
+          failed++;
+          continue;
+        }
+        final therapistUid = primary.isNotEmpty ? primary : assigned;
         if (therapistUid.isEmpty) continue;
 
         final assignmentRef = db.collection('therapist_assignments')
             .doc('${parentUid}_${childDoc.id}');
-        final existing = await assignmentRef.get();
-        final existingData = existing.data();
+        final existingData = existingById[assignmentRef.id];
         final alreadyLinked = existingData != null &&
             existingData['therapistUid'] == therapistUid &&
             existingData['parentUid'] == parentUid &&
             existingData['childId'] == childDoc.id &&
-            existingData['status'] == 'active';
-        final primaryMissing = child['primaryTherapistId'] != therapistUid;
+            existingData['status'] == 'active' &&
+            existingData['parentName'] == parentName &&
+            existingData['childName'] == child['name'];
+        final primaryMissing = child['primaryTherapistId'] != therapistUid ||
+            child['assignedTherapistId'] != therapistUid;
         if (alreadyLinked && !primaryMissing) continue;
 
-        final batch = db.batch();
-        if (primaryMissing) {
-          batch.update(childDoc.reference, {'primaryTherapistId': therapistUid});
+        if (_uid != parentUid) return;
+        try {
+          final synced = await db.runTransaction<bool>((transaction) async {
+            final current = (await transaction.get(childDoc.reference)).data();
+            if (_uid != parentUid || current == null ||
+                current['primaryTherapistId'] != child['primaryTherapistId'] ||
+                current['assignedTherapistId'] != child['assignedTherapistId'] ||
+                current['name'] != child['name']) {
+              return false;
+            }
+            if (primaryMissing) {
+              transaction.update(childDoc.reference, {
+                'primaryTherapistId': therapistUid,
+                'assignedTherapistId': therapistUid,
+              });
+            }
+            if (!alreadyLinked) {
+              transaction.set(assignmentRef, {
+                'therapistUid': therapistUid,
+                'parentUid': parentUid,
+                'parentId': parentUid,
+                'childId': childDoc.id,
+                'parentName': parentName,
+                'childName': _value(child, 'name', 'Child'),
+                'status': 'active',
+                'progressPercent': existingData?['therapistUid'] == therapistUid
+                    ? (existingData?['progressPercent'] ?? 0)
+                    : 0,
+                'createdAt': existingData?['createdAt'] ?? FieldValue.serverTimestamp(),
+              }, SetOptions(merge: true));
+            }
+            return true;
+          });
+          if (!synced) failed++;
+        } catch (error) {
+          failed++;
+          debugPrint('Assignment sync failed for child: $error');
         }
-        if (!alreadyLinked) {
-          batch.set(assignmentRef, {
-            'therapistUid': therapistUid,
-            'parentUid': parentUid,
-            'parentId': parentUid,
-            'childId': childDoc.id,
-            'status': 'active',
-            'progressPercent': existingData?['progressPercent'] ?? 0,
-            'createdAt': existingData?['createdAt'] ?? FieldValue.serverTimestamp(),
-          }, SetOptions(merge: true));
-        }
-        await batch.commit();
-        debugPrint('Synced therapist assignment for child ${childDoc.id}');
+      }
+      if (mounted && (notify || failed > 0)) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(failed == 0
+              ? 'Therapist assignments are synchronized.'
+              : '$failed child link(s) could not be synced. Check verified account and Firestore rules.'),
+        ));
       }
     } catch (error) {
       // Do not block parent screen; Firestore rules may require a backend sync.
@@ -86,6 +135,8 @@ class _ParentTherapistScreenState extends State<ParentTherapistScreen> {
           content: Text('Assignment sync failed: $error'),
         ));
       }
+    } finally {
+      if (mounted) setState(() => _syncingAssignments = false);
     }
   }
 
@@ -132,7 +183,7 @@ class _ParentTherapistScreenState extends State<ParentTherapistScreen> {
 
   String? _photoUrl(Map<String, dynamic> data) {
     final path = (data['profileImagePath'] ?? data['photoUrl'] ?? '').toString().trim();
-    if (path == null || path.isEmpty) return null;
+    if (path.isEmpty) return null;
     if (path.startsWith('https://')) return path;
     return Supabase.instance.client.storage.from('therapist-photos').getPublicUrl(path);
   }
@@ -146,7 +197,7 @@ class _ParentTherapistScreenState extends State<ParentTherapistScreen> {
         child: url == null
             ? const Icon(Icons.person, color: purple, size: 35)
             : Image.network(url, fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => const Icon(Icons.person, color: purple)),
+                errorBuilder: (_, _, _) => const Icon(Icons.person, color: purple)),
       ),
     );
   }
@@ -177,8 +228,8 @@ class _ParentTherapistScreenState extends State<ParentTherapistScreen> {
     setState(() => _saving = true);
     try {
       final parentUid = _uid;
-      final childId = _selectedChildId;
-      if (parentUid == null || childId == null) {
+      final childId = ref.id;
+      if (parentUid == null || ref.parent.parent?.id != parentUid) {
         throw StateError('Please select a child and sign in again.');
       }
 
@@ -196,6 +247,10 @@ class _ParentTherapistScreenState extends State<ParentTherapistScreen> {
       // Stable ID prevents duplicate assignments for the same child.
       final assignmentRef = db.collection('therapist_assignments')
           .doc('${parentUid}_$childId');
+      final parent = (await db.collection('users').doc(parentUid).get()).data() ?? {};
+      final child = (await ref.get()).data() ?? {};
+      final parentName = _value(parent, 'username',
+          _value(parent, 'name', FirebaseAuth.instance.currentUser?.displayName ?? 'Parent'));
       final batch = db.batch();
       batch.update(ref, {
         'assignedTherapistId': therapistId,
@@ -208,16 +263,25 @@ class _ParentTherapistScreenState extends State<ParentTherapistScreen> {
         'parentUid': parentUid,
         'parentId': parentUid,
         'childId': childId,
+        'parentName': parentName,
+        'childName': _value(child, 'name', 'Child'),
         'status': 'active',
         'progressPercent': 0,
         'createdAt': FieldValue.serverTimestamp(),
       });
+      if (_uid != parentUid) throw StateError('Your sign-in changed. Please retry.');
       await batch.commit();
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Therapist assigned successfully.')));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Therapist assigned successfully.')),
+        );
+      }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Unable to assign therapist: $e')));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Unable to assign therapist: $e')),
+        );
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -357,6 +421,7 @@ class _ParentTherapistScreenState extends State<ParentTherapistScreen> {
     if (parentId == null || childId == null || _openingVideo) return;
 
     setState(() => _openingVideo = true);
+    String? callId;
     try {
       // This query needs parent-scoped read permission on appointments.
       final result = await FirebaseFirestore.instance
@@ -387,41 +452,29 @@ class _ParentTherapistScreenState extends State<ParentTherapistScreen> {
         return;
       }
 
-      final firebaseUser = FirebaseAuth.instance.currentUser;
-      if (firebaseUser == null) throw StateError('Please sign in again.');
-      final idToken = await firebaseUser.getIdToken();
-      if (idToken == null) throw StateError('Unable to obtain Firebase login token.');
-
-      // Android Emulator -> host computer. Replace for physical devices/deployment.
-      final url = Uri.parse(
-        'http://10.0.2.2:8000/agora/token/${Uri.encodeComponent(active.id)}',
+      if (!mounted) return;
+      callId = await VideoCallService.startCall(appointmentId: active.id);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Calling therapist. Waiting for acceptance...'),
+      ));
+      await VideoCallService.waitForAcceptance(callId);
+      if (!mounted) return;
+      final credentials = await VideoCallService.getAgoraToken(
+        appointmentId: active.id,
+        callId: callId,
       );
-      final response = await http.get(url, headers: {
-        'Authorization': 'Bearer $idToken',
-      }).timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body);
-      if (response.statusCode != 200) {
-        final detail = body is Map ? body['detail'] : null;
-        throw StateError(detail?.toString() ?? 'Video token request failed (${response.statusCode})');
-      }
-      if (body is! Map<String, dynamic>) {
-        throw const FormatException('Unexpected video token response');
-      }
-      final appId = body['appId'] as String?;
-      final token = body['token'] as String?;
-      final channelName = body['channelName'] as String?;
-      final agoraUid = body['uid'];
-      if (appId == null || token == null || channelName == null || agoraUid is! int) {
-        throw const FormatException('Incomplete Agora token response');
-      }
       if (!mounted) return;
       await Navigator.push(context, MaterialPageRoute(
         builder: (_) => ParentVideoCallScreen(
-          appId: appId,
-          token: token,
-          channelName: channelName,
-          uid: agoraUid,
+          appId: credentials['appId'] as String,
+          token: credentials['token'] as String,
+          channelName: credentials['channelName'] as String,
+          uid: credentials['uid'] as int,
           therapistName: therapistName,
+          sessionEndAt: DateTime.fromMillisecondsSinceEpoch(
+            (credentials['expiresAt'] as int) * 1000,
+          ),
         ),
       ));
     } catch (e) {
@@ -430,15 +483,22 @@ class _ParentTherapistScreenState extends State<ParentTherapistScreen> {
         content: Text('Unable to start video call: $e'),
       ));
     } finally {
+      if (callId != null) {
+        try {
+          final call = await VideoCallService.getCall(callId);
+          if (call['status'] == 'ringing') {
+            await VideoCallService.cancelCall(callId);
+          } else if (call['status'] == 'accepted') {
+            await VideoCallService.endCall(callId);
+          }
+        } catch (e) {
+          debugPrint('CALL CLEANUP ERROR: $e');
+        }
+      }
       if (mounted) setState(() => _openingVideo = false);
     }
   }
 
-  void _notReady(String feature) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text('$feature will be available after the session setup is connected.'),
-    ));
-  }
 
   Widget _actionTile(IconData icon, String label, {required VoidCallback onTap}) {
     return Material(
@@ -504,39 +564,11 @@ class _ParentTherapistScreenState extends State<ParentTherapistScreen> {
     return _panel(Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       const Text('Homework Module', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
       const SizedBox(height: 8),
-      StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: ref.collection('moduleAssignments').snapshots(),
-        builder: (context, snapshot) {
-          if (snapshot.hasError) return Text('Unable to load homework: ${snapshot.error}');
-          if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
-          final docs = snapshot.data!.docs.where((d) => d.data()['therapistId'] == therapistId).toList();
-          docs.sort((a, b) {
-            final ad = a.data()['assignedAt'];
-            final bd = b.data()['assignedAt'];
-            final at = ad is Timestamp ? ad.millisecondsSinceEpoch : 0;
-            final bt = bd is Timestamp ? bd.millisecondsSinceEpoch : 0;
-            return bt.compareTo(at);
-          });
-          if (docs.isEmpty) return const Text('Assigned practice activities will appear here.');
-          return Column(children: [
-            for (final doc in docs) Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Icon(Icons.menu_book_outlined, color: purple),
-                const SizedBox(width: 10),
-                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('${_value(doc.data(), 'sound', 'Practice')} Sound • Module ${doc.data()['module'] ?? '-'}',
-                    style: const TextStyle(fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 4),
-                  Text(_value(doc.data(), 'instructions', 'Practice this module at home.')),
-                  const SizedBox(height: 3),
-                  Text('Status: ${_value(doc.data(), 'status', 'assigned')}',
-                    style: const TextStyle(fontSize: 12, color: Colors.black54)),
-                ])),
-              ]),
-            ),
-          ]);
-        },
+      AssignedHomeworkList(
+        key: ValueKey('${ref.path}/$therapistId'),
+        childRef: ref,
+        therapistId: therapistId,
+        allowPractice: true,
       ),
     ]));
   }
@@ -554,7 +586,13 @@ class _ParentTherapistScreenState extends State<ParentTherapistScreen> {
             fontWeight: FontWeight.w800, color: purple)),
           const SizedBox(height: 6),
           Text('Assigned to $childName', style: const TextStyle(color: Colors.black54)),
-          const SizedBox(height: 18),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: _syncingAssignments ? null : () => _syncExistingAssignments(notify: true),
+            icon: const Icon(Icons.sync),
+            label: Text(_syncingAssignments ? 'Syncing assignment...' : 'Sync Therapist Assignment'),
+          ),
+          const SizedBox(height: 12),
           Container(width: double.infinity, padding: const EdgeInsets.all(18),
             decoration: BoxDecoration(color: yellow,
               borderRadius: BorderRadius.circular(24)),
@@ -611,12 +649,6 @@ class _ParentTherapistScreenState extends State<ParentTherapistScreen> {
             ParentUpcomingAppointments(
               childId: _selectedChildId,
               therapistId: therapistId,
-              onJoinCall: (context, appointmentId) async {
-                await _openVideoCall(
-                  therapistId,
-                  _therapistName(t),
-                );
-              },
             ),
           ])),
           const SizedBox(height: 14),
@@ -682,7 +714,8 @@ class _ParentTherapistScreenState extends State<ParentTherapistScreen> {
                     return const ParentCard(child: Text('Child profile not found.'));
                   }
                   final child = snapshot.data!.data() ?? {};
-                  final assignedId =
+                  final primaryId = (child['primaryTherapistId'] ?? '').toString().trim();
+                  final assignedId = primaryId.isNotEmpty ? primaryId :
                       (child['assignedTherapistId'] ?? '').toString().trim();
                   return Padding(
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),

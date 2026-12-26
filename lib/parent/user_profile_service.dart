@@ -26,8 +26,9 @@ class UserProfileService {
       'updatedAt': FieldValue.serverTimestamp(),
     };
     if (!snapshot.exists) {
-      data['createdAt'] = FieldValue.serverTimestamp();
-      data['role'] = 'parent';
+    data['createdAt'] = FieldValue.serverTimestamp();
+    data['role'] = 'parent';
+    data['isActive'] = true;
     }
     await ref.set(data, SetOptions(merge: true));
   }
