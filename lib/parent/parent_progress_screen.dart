@@ -4,6 +4,7 @@ import 'package:talkiepal/parent/widgets/parent_ui.dart';
 import 'package:talkiepal/practice/widgets/score_dialog.dart';
 import 'package:talkiepal/services/parent_report.dart';
 import 'package:talkiepal/services/progress_store.dart';
+import 'package:talkiepal/services/report_period.dart';
 import 'package:talkiepal/services/study_content_service.dart';
 
 // Colours of the parent area.
@@ -67,6 +68,7 @@ class _ParentProgressScreenState extends State<ParentProgressScreen> {
   ChildProfile? child;
   ParentReport? report;
   bool isLoading = true;
+  bool _generatingReport = false;
   String? error;
 
   @override
@@ -128,25 +130,34 @@ class _ParentProgressScreenState extends State<ParentProgressScreen> {
       header: ParentHeader(
         title: 'Progress',
         trailing: GestureDetector(
-          onTap: () async {
-            if (child == null || report == null) {
+          onTap: _generatingReport ? null : () async {
+            final selectedChild = child;
+            final selectedReport = report;
+            if (isLoading || selectedChild == null || selectedReport == null) {
               ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Select a child to generate a report.')),
+                const SnackBar(content: Text('Select a child and wait for progress to load.')),
               );
               return;
             }
+            setState(() => _generatingReport = true);
             try {
+              final period = await selectReportPeriod(context);
+              if (period == null || !context.mounted) return;
+              if (child?.id != selectedChild.id) return;
               await generateChildProgressPdf(
-                childId: child!.id,
-                childName: child!.name,
-                targetSound: child!.targetSound,
-                report: report!,
+                childId: selectedChild.id,
+                childName: selectedChild.name,
+                targetSound: selectedChild.targetSound,
+                report: selectedReport,
+                period: period,
               );
             } catch (e) {
-              if (!mounted) return;
+              if (!context.mounted) return;
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(content: Text('Unable to generate PDF: $e')),
               );
+            } finally {
+              if (mounted) setState(() => _generatingReport = false);
             }
           },
           child: Container(

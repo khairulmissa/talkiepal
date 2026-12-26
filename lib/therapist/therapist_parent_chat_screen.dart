@@ -11,9 +11,9 @@ import 'therapist_ui.dart';
 import 'therapist_dashboard.dart';
 import 'therapist_patients_screen.dart';
 import 'therapist_profile_screen.dart';
+import '../config/api_config.dart';
 
-// Use your computer's LAN IP for a physical Android phone.
-const String kTalkiePalApiBaseUrl = 'http://192.168.0.139:8000';
+const String kTalkiePalApiBaseUrl = ApiConfig.baseUrl;
 
 class _ParentPhotoAvatar extends StatefulWidget {
   final String parentId;
@@ -276,7 +276,10 @@ class TherapistParentChatScreen extends StatelessWidget {
               return;
           }
           Navigator.of(context).pushReplacement(
-            MaterialPageRoute(builder: (_) => destination),
+            MaterialPageRoute(
+              settings: const RouteSettings(name: 'therapist_home'),
+              builder: (_) => destination,
+            ),
           );
         },
       ),

@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import '../services/notification_service.dart';
 
 import 'admin_dashboard.dart';
 
@@ -49,7 +50,14 @@ class _AdminLoginScreenState extends State<AdminLoginScreen> {
 
     setState(() => loading = true);
 
+    setState(() => loading = true);
+
     try {
+      if (FirebaseAuth.instance.currentUser != null) {
+        await NotificationService.instance.removeDeviceToken();
+        await FirebaseAuth.instance.signOut();
+      }
+
       final credential =
           await FirebaseAuth.instance.signInWithEmailAndPassword(
         email: email.text.trim(),
@@ -89,8 +97,9 @@ class _AdminLoginScreenState extends State<AdminLoginScreen> {
       Navigator.pushAndRemoveUntil(
         context,
         MaterialPageRoute(
-          builder: (_) => const AdminDashboard(),
-        ),
+            settings: const RouteSettings(name: 'admin_home'),
+            builder: (_) => const AdminDashboard(),
+          ),
         (_) => false,
       );
     } on FirebaseAuthException catch (e) {

@@ -2,6 +2,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../services/notification_service.dart';
+import '../shared/notification_screen.dart';
 
 import 'edit_therapist_profile_screen.dart';
 import 'therapist_dashboard.dart';
@@ -54,7 +56,10 @@ class TherapistProfileScreen extends StatelessWidget {
     }
     Navigator.pushReplacement(
       context,
-      MaterialPageRoute(builder: (_) => destination),
+      MaterialPageRoute(
+        settings: const RouteSettings(name: 'therapist_home'),
+        builder: (_) => destination,
+      ),
     );
   }
 
@@ -78,7 +83,8 @@ class TherapistProfileScreen extends StatelessWidget {
     );
     if (confirmed != true || !context.mounted) return;
     try {
-      await FirebaseAuth.instance.signOut();
+    await NotificationService.instance.removeDeviceToken();
+    await FirebaseAuth.instance.signOut();
       if (!context.mounted) return;
       // '/' should be your MaterialApp home/authentication entry point.
       Navigator.pushNamedAndRemoveUntil(context, '/', (route) => false);
@@ -261,6 +267,10 @@ class TherapistProfileScreen extends StatelessWidget {
                             size: 17, color: TherapistColors.purple),
                       ),
                     ])),
+                    const SizedBox(height: 22),
+                    const TherapistSectionTitle(title: 'Preferences'),
+                    const SizedBox(height: 10),
+                    _TherapistNotificationPreferences(key: ValueKey(uid)),
                      const SizedBox(height: 22),
                      SizedBox(
                        width: double.infinity,
@@ -365,8 +375,144 @@ class TherapistProfileScreen extends StatelessWidget {
       builder: (context, snap) {
         if (snap.data == null) return fallback;
         return Image.network(snap.data!, fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => fallback);
+          errorBuilder: (_, _, _) => fallback);
       },
+    );
+  }
+}
+
+/// Independent state keeps preference changes separate from profile loading.
+class _TherapistNotificationPreferences extends StatefulWidget {
+  const _TherapistNotificationPreferences({super.key});
+
+  @override
+  State<_TherapistNotificationPreferences> createState() =>
+      _TherapistNotificationPreferencesState();
+}
+
+class _TherapistNotificationPreferencesState
+    extends State<_TherapistNotificationPreferences> {
+  final _service = NotificationService.instance;
+  final _uid = FirebaseAuth.instance.currentUser?.uid;
+  bool _enabled = true;
+  bool _loading = true;
+  bool _saving = false;
+  bool _failed = false;
+
+  bool get _sameAccount =>
+      _uid != null && FirebaseAuth.instance.currentUser?.uid == _uid;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPreference();
+  }
+
+  Future<void> _loadPreference() async {
+    if (!mounted || !_sameAccount) return;
+    setState(() {
+      _loading = true;
+      _failed = false;
+    });
+    try {
+      final enabled = await _service.getPushNotificationPreference();
+      if (!mounted || !_sameAccount) return;
+      setState(() {
+        _enabled = enabled;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted || !_sameAccount) return;
+      setState(() {
+        _loading = false;
+        _failed = true;
+      });
+    }
+  }
+
+  Future<void> _savePreference(bool enabled) async {
+    if (!mounted || !_sameAccount || _loading || _saving || _failed) {
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      await _service.setPushNotificationPreference(enabled);
+      if (!mounted || !_sameAccount) return;
+      setState(() => _enabled = enabled);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(enabled
+            ? 'Push notifications enabled.'
+            : 'Push notifications disabled.'),
+        backgroundColor: TherapistColors.purple,
+      ));
+    } catch (_) {
+      if (!mounted || !_sameAccount) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Unable to update preference. Please try again.'),
+      ));
+      await _loadPreference();
+    } finally {
+      if (mounted && _sameAccount) {
+        setState(() => _saving = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return TherapistCard(
+      child: Column(
+        children: [
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.notifications_none_rounded,
+                color: TherapistColors.purple),
+            title: const Text('Notifications',
+                style: TextStyle(fontWeight: FontWeight.bold,
+                    color: TherapistColors.text)),
+            subtitle: const Text('View notification history'),
+            trailing: const Icon(Icons.chevron_right_rounded,
+                color: TherapistColors.purple),
+            onTap: !_sameAccount ? null : () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const NotificationScreen()),
+            ),
+          ),
+          const Divider(height: 1),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.notifications_active_outlined,
+                color: TherapistColors.purple),
+            title: const Text('Push notifications',
+                style: TextStyle(fontWeight: FontWeight.bold,
+                    color: TherapistColors.text)),
+            subtitle: Text(_failed
+                ? 'Unable to load. Tap retry.'
+                : _saving ? 'Saving preference...'
+                : _loading ? 'Loading preference...'
+                : 'Manage alerts on your devices'),
+            trailing: _loading || _saving
+                ? const SizedBox(
+                    width: 24, height: 24,
+                    child: CircularProgressIndicator(strokeWidth: 2.5,
+                        color: TherapistColors.purple),
+                  )
+                : _failed
+                    ? IconButton(
+                        tooltip: 'Retry loading preference',
+                        icon: const Icon(Icons.refresh_rounded,
+                            color: TherapistColors.purple),
+                        onPressed: _sameAccount ? _loadPreference : null,
+                      )
+                    : Switch(
+                        value: _enabled,
+                        activeThumbColor: Colors.white,
+                        activeTrackColor: TherapistColors.purple,
+                        onChanged: _sameAccount ? _savePreference : null,
+                      ),
+          ),
+        ],
+      ),
     );
   }
 }

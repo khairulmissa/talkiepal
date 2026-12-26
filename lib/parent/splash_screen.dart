@@ -27,7 +27,10 @@ class _SplashScreenState extends State<SplashScreen> {
 
     Future.delayed(const Duration(seconds: 4), () {
       if (!mounted) return;
-      Navigator.pushReplacement(context, MaterialPageRoute(builder: (context) => const LoginScreen()));
+      Navigator.pushReplacement(context, MaterialPageRoute(
+        settings: const RouteSettings(name: 'login'),
+        builder: (context) => const LoginScreen(),
+      ));
     });
   }
 

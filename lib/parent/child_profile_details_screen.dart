@@ -215,7 +215,7 @@ class _ChildProfileDetailsScreenState
   }
 
   Uint8List? _childPhoto(Map<String, dynamic> data) {
-    final raw = data['base64Photo'];
+    final raw = data['photoBase64'] ?? data['base64Photo'];
     if (raw is! String || raw.isEmpty) return null;
     try {
       return base64Decode(raw.contains(',') ? raw.split(',').last : raw);
@@ -254,7 +254,14 @@ class _ChildProfileDetailsScreenState
   ) {
     final goals = _goals(data);
 
-    final age = data['age']?.toString().trim();
+    final rawBirth = data['dob'] ?? data['birthDate'] ?? data['dateOfBirth'];
+    final birth = rawBirth is Timestamp ? rawBirth.toDate()
+        : rawBirth is DateTime ? rawBirth
+        : DateTime.tryParse(rawBirth?.toString() ?? '');
+    final now = DateTime.now();
+    final age = birth == null ? data['age']?.toString().trim()
+        : (now.year - birth.year -
+            ((now.month < birth.month || (now.month == birth.month && now.day < birth.day)) ? 1 : 0)).toString();
 
     return _card(
       title: 'Child Information',
@@ -271,6 +278,11 @@ class _ChildProfileDetailsScreenState
                 ? 'Not specified'
                 : '$age years',
           ),
+          _infoRow('Date of Birth', birth == null ? 'Not specified'
+              : '${birth.day}/${birth.month}/${birth.year}'),
+          _infoRow('Gender', _string(data, 'gender')),
+          if (_string(data, 'otherConcern', '').isNotEmpty)
+            _infoRow('Other Concern', _string(data, 'otherConcern')),
           _infoRow(
             'Target Sound',
             '/${_string(data, 'targetSound', '-')}/',

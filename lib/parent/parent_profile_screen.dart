@@ -11,6 +11,8 @@ import 'change_password_screen.dart';
 import 'edit_profile_screen.dart';
 import 'login_screen.dart';
 import 'widgets/parent_ui.dart';
+import '../shared/notification_screen.dart';
+import '../services/notification_service.dart';
 
 /// Parent Profile: account, children, preferences, help and log out.
 class ParentProfileScreen extends StatefulWidget {
@@ -21,7 +23,16 @@ class ParentProfileScreen extends StatefulWidget {
 }
 
 class _ParentProfileScreenState extends State<ParentProfileScreen> {
+  final NotificationService _notificationService =
+      NotificationService.instance;
+
   bool isNotificationOn = true;
+  bool _isLoadingPreference = true;
+  bool _isSavingPreference = false;
+  bool _preferenceLoadFailed = false;
+
+  final String? _profileUid = FirebaseAuth.instance.currentUser?.uid;
+
   ParentInfo? parent;
   String? parentPhotoUrl;
   List<ChildProfile> children = [];
@@ -30,6 +41,90 @@ class _ParentProfileScreenState extends State<ParentProfileScreen> {
   void initState() {
     super.initState();
     _load();
+    _loadNotificationPreference();
+  }
+
+  bool get _sameAccount =>
+      _profileUid != null &&
+      FirebaseAuth.instance.currentUser?.uid == _profileUid;
+
+  Future<void> _loadNotificationPreference() async {
+    if (!mounted || !_sameAccount) {
+      return;
+    }
+
+    setState(() {
+      _isLoadingPreference = true;
+      _preferenceLoadFailed = false;
+    });
+
+    try {
+      final enabled = await _notificationService
+          .getPushNotificationPreference();
+      if (!mounted || !_sameAccount) {
+        return;
+      }
+      setState(() {
+        isNotificationOn = enabled;
+        _isLoadingPreference = false;
+      });
+    } catch (e) {
+      if (!mounted || !_sameAccount) {
+        return;
+      }
+      setState(() {
+        _isLoadingPreference = false;
+        _preferenceLoadFailed = true;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Unable to load notification preference.'),
+          action: SnackBarAction(
+            label: 'Retry',
+            onPressed: _loadNotificationPreference,
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _updateNotificationPreference(bool enabled) async {
+    if (!mounted || !_sameAccount || _isSavingPreference ||
+        _isLoadingPreference || _preferenceLoadFailed) {
+      return;
+    }
+
+    setState(() => _isSavingPreference = true);
+    try {
+      await _notificationService.setPushNotificationPreference(enabled);
+      if (!mounted || !_sameAccount) {
+        return;
+      }
+      setState(() => isNotificationOn = enabled);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(enabled
+              ? 'Push notifications enabled.'
+              : 'Push notifications disabled.'),
+          backgroundColor: ParentColors.purple,
+        ),
+      );
+    } catch (e) {
+      if (!mounted || !_sameAccount) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Unable to update notification preference. Please try again.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      await _loadNotificationPreference();
+    } finally {
+      if (mounted && _sameAccount) {
+        setState(() => _isSavingPreference = false);
+      }
+    }
   }
 
   Future<void> _load() async {
@@ -80,7 +175,10 @@ class _ParentProfileScreenState extends State<ParentProfileScreen> {
               if (!mounted) return;
               Navigator.pushAndRemoveUntil(
                 context,
-                MaterialPageRoute(builder: (_) => const LoginScreen()),
+                MaterialPageRoute(
+                    settings: const RouteSettings(name: 'login'),
+                    builder: (_) => const LoginScreen(),
+                  ),
                 (route) => false,
               );
             },
@@ -272,21 +370,46 @@ class _ParentProfileScreenState extends State<ParentProfileScreen> {
           ),
         ]),
         _Group('Preferences', [
-          _Row(
-            Icons.notifications_none_rounded,
-            'Notifications',
-            color: const Color(0xFF1E88E5),
-            trailing: Switch(
-              value: isNotificationOn,
-              activeThumbColor: Colors.white,
-              activeTrackColor: ParentColors.purple,
-              onChanged: (value) => setState(() {
-                isNotificationOn = value;
-              }),
+            _Row(
+              Icons.notifications_none_rounded,
+              'Notifications',
+              color: const Color(0xFF1E88E5),
+              onTap: () => _open(const NotificationScreen()),
             ),
-          ),
-          
-        ]),
+            _Row(
+              Icons.notifications_active_outlined,
+              'Push notifications',
+              color: ParentColors.purple,
+              
+              trailing: _isLoadingPreference || _isSavingPreference
+                  ? const SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.5,
+                        color: ParentColors.purple,
+                      ),
+                    )
+                  : _preferenceLoadFailed
+                      ? IconButton(
+                          icon: const Icon(
+                            Icons.refresh_rounded,
+                            color: ParentColors.purple,
+                          ),
+                          tooltip: 'Retry loading preference',
+                          onPressed: _loadNotificationPreference,
+                        )
+                      : Switch(
+                          value: isNotificationOn,
+                          activeThumbColor: Colors.white,
+                          activeTrackColor: ParentColors.purple,
+                          onChanged: _sameAccount
+                              ? _updateNotificationPreference
+                              : null,
+                        ),
+
+            ),
+          ]),
         _Group('Support', [
           _Row(
             Icons.help_outline_rounded,

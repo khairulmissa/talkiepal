@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../shared/notification_badge.dart';
 
 /// Shared TalkiePal visual system for every Therapist Mode page.
 class TherapistColors {
@@ -65,7 +66,16 @@ class TherapistHeader extends StatelessWidget {
         const SizedBox(height: 5),
         const Text('Helping little voices grow ✨', style: TextStyle(color: Color(0xFFF0E3F7), fontSize: 12)),
       ])),
-      IconButton(onPressed: onNotification, icon: const Icon(Icons.notifications_none_rounded, color: Colors.white)),
+      NotificationBadge(
+        child: IconButton(
+          onPressed: onNotification,
+          tooltip: 'Notifications',
+          icon: const Icon(
+            Icons.notifications_none_rounded,
+            color: Colors.white,
+          ),
+        ),
+      ),
       GestureDetector(onTap: onProfile,
         child: CircleAvatar(radius: 20, backgroundColor: const Color(0xFFFFE17B),
           child: Text(name.trim().isEmpty ? 'T' : name.trim()[0].toUpperCase(),

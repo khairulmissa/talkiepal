@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'notification_service.dart';
 
 class ParentInfo {
   final String name;
@@ -31,7 +32,7 @@ abstract class ParentStore {
 }
 
 class FirestoreParentStore implements ParentStore {
-  static const Set<String> _closedStatuses = {'cancelled', 'completed'};
+  static const Set<String> _openStatuses = {'booked', 'confirmed'};
 
   FirebaseAuth get _auth => FirebaseAuth.instance;
   FirebaseFirestore get _db => FirebaseFirestore.instance;
@@ -67,17 +68,17 @@ class FirestoreParentStore implements ParentStore {
     if (user == null) return Stream.value(const []);
 
     // Filtered and sorted client-side to avoid needing a composite index.
-    return _db.collection('sessions').where('parentId', isEqualTo: user.uid).snapshots().map((snapshot) {
+    return _db.collection('appointments').where('parentId', isEqualTo: user.uid).snapshots().map((snapshot) {
       final now = DateTime.now();
       final sessions = <UpcomingSession>[];
 
       for (final doc in snapshot.docs) {
         final data = doc.data();
-        final scheduledAt = data['scheduledAt'];
+        final scheduledAt = data['startAt'];
         final status = data['status']?.toString().toLowerCase();
 
         if (scheduledAt is! Timestamp || scheduledAt.toDate().isBefore(now)) continue;
-        if (_closedStatuses.contains(status)) continue;
+        if (!_openStatuses.contains(status)) continue;
 
         sessions.add(
           UpcomingSession(
@@ -93,5 +94,8 @@ class FirestoreParentStore implements ParentStore {
   }
 
   @override
-  Future<void> signOut() => _auth.signOut();
+  Future<void> signOut() async {
+    await NotificationService.instance.removeDeviceToken();
+    await _auth.signOut();
+  }
 }

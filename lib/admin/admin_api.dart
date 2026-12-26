@@ -4,22 +4,10 @@ import 'dart:convert';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import '../config/api_config.dart';
 
 class AdminApi {
-  static String get baseUrl {
-    if (kIsWeb) {
-      return 'http://127.0.0.1:8001';
-    }
-
-    switch (defaultTargetPlatform) {
-      case TargetPlatform.android:
-        // Physical Samsung phone
-        return 'http://192.168.0.139:8001';
-
-      default:
-        return 'http://127.0.0.1:8001';
-    }
-  }
+  static const String baseUrl = ApiConfig.baseUrl;
 
   // =====================================================
   // GET FIREBASE ADMIN TOKEN

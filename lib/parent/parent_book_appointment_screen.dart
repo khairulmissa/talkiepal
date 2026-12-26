@@ -1,12 +1,14 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import '../services/appointment_service.dart';
 
 class ParentBookAppointmentScreen extends StatefulWidget {
   final String therapistId;
   final String therapistName;
   final String childId;
   final String childName;
+  final String? rescheduleAppointmentId;
 
   const ParentBookAppointmentScreen({
     super.key,
@@ -14,6 +16,7 @@ class ParentBookAppointmentScreen extends StatefulWidget {
     required this.therapistName,
     required this.childId,
     required this.childName,
+    this.rescheduleAppointmentId,
   });
 
   @override
@@ -26,7 +29,8 @@ class _ParentBookAppointmentScreenState extends State<ParentBookAppointmentScree
   static const cream = Color(0xFFFFFBF4);
   static const yellow = Color(0xFFFFEFA8);
   final FirebaseFirestore _db = FirebaseFirestore.instance;
-  DateTime _day = DateUtils.dateOnly(DateTime.now());
+  DateTime _day = AppointmentService.malaysiaToday();
+  final DateTime _firstDate = AppointmentService.malaysiaToday();
   bool _booking = false;
 
   String get _dateKey =>
@@ -37,7 +41,7 @@ class _ParentBookAppointmentScreenState extends State<ParentBookAppointmentScree
       : '${hour % 12 == 0 ? 12 : hour % 12}:00 ${hour >= 12 ? 'PM' : 'AM'}';
 
   String _slotId(int hour) =>
-      '${widget.therapistId}_${_dateKey.replaceAll('-', '')}_${hour.toString().padLeft(2, '0')}00';
+      AppointmentService.slotId(widget.therapistId, _day, hour);
 
   DocumentReference<Map<String, dynamic>> get _availability => _db
       .collection('therapists')
@@ -63,95 +67,68 @@ class _ParentBookAppointmentScreenState extends State<ParentBookAppointmentScree
       _notice('Please sign in first.');
       return;
     }
+
     final selectedDay = _day;
     final dateKey = _dateKey;
-    final start = DateTime(selectedDay.year, selectedDay.month, selectedDay.day, hour);
-    final end = start.add(const Duration(hours: 1));
+    final start = AppointmentService.startFor(selectedDay, hour);
+    final rescheduleId = widget.rescheduleAppointmentId;
     if (!start.isAfter(DateTime.now())) {
-      _notice('Please select a future time. Check your emulator clock.');
+      _notice('Please select a future time.');
       return;
     }
 
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Confirm appointment?'),
-        content: Text('${widget.therapistName}\nChild: ${widget.childName}\n$dateKey\n${_label(hour)} – ${_label(hour + 1)}\nDuration: 60 minutes'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Confirm')),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
     setState(() => _booking = true);
-
     try {
-      final childRef = _db.collection('users').doc(user.uid)
-          .collection('children').doc(widget.childId);
-      final slotRef = _slot(hour);
-      final appointmentRef = _db.collection('appointments').doc(_slotId(hour));
-      final availabilityRef = _availability;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(rescheduleId == null
+              ? 'Confirm appointment?'
+              : 'Reschedule appointment?'),
+          content: Text(
+            '${widget.therapistName}\nChild: ${widget.childName}\n'
+            '$dateKey\n${_label(hour)} – ${_label(hour + 1)} (MYT)\n'
+            'Duration: 60 minutes',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Confirm'),
+            ),
+          ],
+        ),
+      );
 
-      await _db.runTransaction((tx) async {
-        // All reads occur before writes. The server rules independently
-        // validate the assignment, slot, schedule and appointment time.
-        final childSnap = await tx.get(childRef);
-        final availabilitySnap = await tx.get(availabilityRef);
-        final slotSnap = await tx.get(slotRef);
+      if (confirmed != true || !mounted) return;
+      if (FirebaseAuth.instance.currentUser?.uid != user.uid) {
+        throw StateError('Your sign-in changed. Please try again.');
+      }
 
-        if (!childSnap.exists) {
-          throw StateError('Child profile not found.');
-        }
-        final child = childSnap.data() ?? {};
-        final assigned = child['primaryTherapistId'] ?? child['assignedTherapistId'];
-        if (assigned != widget.therapistId) {
-          throw StateError('This therapist is not assigned to this child.');
-        }
-        final schedule = availabilitySnap.data() ?? {};
-        final mode = schedule['mode'] ?? 'default';
-        if (mode == 'off') throw StateError('Therapist is unavailable that day.');
-        if (mode == 'custom') {
-          final first = schedule['startHour'];
-          final last = schedule['endHour'];
-          if (first is! int || last is! int || hour < first || hour + 1 > last) {
-            throw StateError('Outside therapist working hours.');
-          }
-        }
-        if (slotSnap.exists) {
-          throw StateError('This time is already reserved.');
-        }
-        if (!start.isAfter(DateTime.now())) {
-          throw StateError('The selected time has passed.');
-        }
+      if (rescheduleId == null) {
+        await AppointmentService.book(
+          therapistId: widget.therapistId,
+          therapistName: widget.therapistName,
+          childId: widget.childId,
+          childName: widget.childName,
+          day: selectedDay,
+          hour: hour,
+        );
+      } else {
+        await AppointmentService.reschedule(
+          appointmentId: rescheduleId,
+          day: selectedDay,
+          hour: hour,
+        );
+      }
 
-        // A new slot and a new appointment must be created together.
-        // Firestore rules deny overwriting an existing appointment.
-        tx.set(appointmentRef, {
-          'parentId': user.uid,
-          'parentName': user.displayName ?? 'Parent',
-          'therapistId': widget.therapistId,
-          'therapistUid': widget.therapistId,
-          'childId': widget.childId,
-          'childName': widget.childName,
-          'therapistName': widget.therapistName,
-          'dateKey': dateKey,
-          'startTime': '${hour.toString().padLeft(2, '0')}:00',
-          'endTime': '${(hour + 1).toString().padLeft(2, '0')}:00',
-          'startAt': Timestamp.fromDate(start),
-          'endAt': Timestamp.fromDate(end),
-          'durationMinutes': 60,
-          'status': 'booked',
-          'createdAt': FieldValue.serverTimestamp(),
-        });
-        tx.set(slotRef, {
-          'dateKey': dateKey,
-          'startHour': hour,
-          'status': 'booked',
-        });
-      });
       if (!mounted) return;
-      _notice('Appointment booked successfully!');
+      _notice(rescheduleId == null
+          ? 'Appointment booked successfully! Check Notifications for confirmation.'
+          : 'Appointment rescheduled successfully! Check Notifications for confirmation.');
       Navigator.pop(context, true);
     } on FirebaseException catch (e) {
       debugPrint('BOOKING FIRESTORE ERROR: ${e.code}: ${e.message}');
@@ -175,7 +152,8 @@ class _ParentBookAppointmentScreenState extends State<ParentBookAppointmentScree
           final loading = !snapshot.hasData && !error;
           // Any existing slot document reserves the hour.
           final booked = snapshot.data?.exists == true;
-          final canBook = !error && !loading && !booked && !_booking;
+          final canBook = !error && !loading && !booked && !_booking &&
+              AppointmentService.startFor(_day, hour).isAfter(DateTime.now());
           return Card(
             color: booked ? const Color(0xFFF1EEF3) : Colors.white,
             child: ListTile(
@@ -191,7 +169,11 @@ class _ParentBookAppointmentScreenState extends State<ParentBookAppointmentScree
               trailing: FilledButton(
                 onPressed: canBook ? () => _book(hour) : null,
                 style: FilledButton.styleFrom(backgroundColor: purple),
-                child: Text(booked ? 'Booked' : 'Book'),
+                child: Text(booked
+                    ? 'Booked'
+                    : widget.rescheduleAppointmentId == null
+                        ? 'Book'
+                        : 'Select'),
               ),
             ),
           );
@@ -202,7 +184,9 @@ class _ParentBookAppointmentScreenState extends State<ParentBookAppointmentScree
   Widget build(BuildContext context) => Scaffold(
         backgroundColor: cream,
         appBar: AppBar(
-          title: const Text('Book Appointment'),
+          title: Text(widget.rescheduleAppointmentId == null
+              ? 'Book Appointment'
+              : 'Reschedule Appointment'),
           backgroundColor: purple,
           foregroundColor: Colors.white,
         ),
@@ -220,18 +204,23 @@ class _ParentBookAppointmentScreenState extends State<ParentBookAppointmentScree
                         style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
                     Text('Child: ${widget.childName}'),
                     const SizedBox(height: 6),
-                    const Text('Each appointment lasts exactly 60 minutes.'),
+                    const Text('Each appointment lasts exactly 60 minutes. All times are MYT.'),
                   ],
                 ),
               ),
             ),
             const SizedBox(height: 14),
-            CalendarDatePicker(
+            AbsorbPointer(
+              absorbing: _booking,
+              child: CalendarDatePicker(
               key: ValueKey('${_day.year}-${_day.month}'),
-              initialDate: _day,
-              firstDate: DateUtils.dateOnly(DateTime.now()),
-              lastDate: DateUtils.dateOnly(DateTime.now().add(const Duration(days: 90))),
-              onDateChanged: (value) => setState(() => _day = value),
+              initialDate: _day.isBefore(_firstDate) ? _firstDate : _day,
+              firstDate: _firstDate,
+              lastDate: _firstDate.add(const Duration(days: 90)),
+              onDateChanged: (value) {
+                if (!_booking) setState(() => _day = value);
+              },
+            ),
             ),
             const SizedBox(height: 18),
             const Text('Available 1-hour slots',
@@ -250,12 +239,22 @@ class _ParentBookAppointmentScreenState extends State<ParentBookAppointmentScree
                 final schedule = snapshot.data!.data() ?? {};
                 final mode = schedule['mode'] ?? 'default';
                 if (mode == 'off') return const Text('Therapist is unavailable on this date.');
-                final from = mode == 'custom' ? (schedule['startHour'] as int? ?? 10) : 0;
-                final until = mode == 'custom' ? (schedule['endHour'] as int? ?? 22) : 24;
+                if (mode != 'default' && mode != 'custom') {
+                  return const Text('Invalid therapist availability.');
+                }
+                final first = schedule['startHour'];
+                final last = schedule['endHour'];
+                if (mode == 'custom' &&
+                    (first is! int || last is! int || first < 0 ||
+                      last > 24 || first >= last)) {
+                  return const Text('Invalid therapist working hours.');
+                }
+                final from = mode == 'custom' ? first as int : 0;
+                final until = mode == 'custom' ? last as int : 24;
                 final hours = [
                   for (var hour = from; hour < until; hour++)
                     if (hour >= 0 && hour < 24 &&
-                        DateTime(_day.year, _day.month, _day.day, hour)
+                        AppointmentService.startFor(_day, hour)
                             .isAfter(DateTime.now()))
                       hour,
                 ];
