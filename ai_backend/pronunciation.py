@@ -10,6 +10,8 @@ SAMPLE_RATE = 16000
 PERFECT_FROM = 0.9
 MAX_PRONUNCIATIONS = 32
 MISTAKE_PENALTY = 35
+# Below this a word counts as a different word (e.g. KUCING or DOG for CAT): 0 marks.
+WRONG_WORD_BELOW = 30
 SHORT_WORD_PHONES = 6
 FINAL_STOPS = {"T", "D", "K", "P", "B", "G"}
 
@@ -24,6 +26,10 @@ CLOSE_VOWELS = [
     {"EH", "AE"},
     {"EH", "EY"},
     {"OW", "AO"},
+    # Malaysian English: "kaat" for CAT, "a" for I.
+    {"AE", "AA"},
+    {"AE", "AH"},
+    {"AY", "AA"},
 ]
 
 VOICING_PAIRS = [
@@ -38,8 +44,15 @@ VOICING_PAIRS = [
 
 EASY_PAIRS = [{"TH", "DH"}, {"N", "NG"}]
 
+# A tapped R (as in Malay "ribu") or a flapped T/D ("water"): fine for all three.
+FLAP = "DX"
+FLAP_MATCHES = {"R", "T", "D"}
+
 IPA_TO_ARPA = {
     "tʃ": ["CH"], "dʒ": ["JH"], "t͡ʃ": ["CH"], "d͡ʒ": ["JH"],
+    "tɕh": ["CH"], "tsh": ["CH"], "tʃh": ["CH"], "kh": ["K"], "ph": ["P"], "th": ["T"],
+    "tɕ": ["CH"], "dʑ": ["JH"], "ts": ["CH"], "dz": ["JH"],
+    "ʰ": [], "ː": [], "ˑ": [], "ʲ": [], "ʷ": [], "̃": [], "ˈ": [], "ˌ": [],
     "aɪ": ["AY"], "aʊ": ["AW"], "eɪ": ["EY"], "oʊ": ["OW"], "əʊ": ["OW"], "ɔɪ": ["OY"],
     "iː": ["IY"], "uː": ["UW"], "ɑː": ["AA"], "ɔː": ["AO"], "ɜː": ["ER"],
     "ɪə": ["IH", "AH"], "eə": ["EH", "AH"], "ʊə": ["UH", "AH"],
@@ -50,15 +63,33 @@ IPA_TO_ARPA = {
     "p": ["P"], "b": ["B"], "t": ["T"], "d": ["D"], "k": ["K"], "g": ["G"], "ɡ": ["G"],
     "f": ["F"], "v": ["V"], "θ": ["TH"], "ð": ["DH"], "s": ["S"], "z": ["Z"],
     "ʃ": ["SH"], "ʒ": ["ZH"], "h": ["HH"], "m": ["M"], "n": ["N"], "ŋ": ["NG"],
-    "l": ["L"], "ɫ": ["L"], "ɹ": ["R"], "r": ["R"], "ɾ": ["T"], "w": ["W"], "j": ["Y"],
+    "l": ["L"], "ɫ": ["L"], "ɹ": ["R"], "r": ["R"], "ɾ": [FLAP], "ɽ": [FLAP], "w": ["W"], "j": ["Y"],
     "x": ["HH"], "ç": ["HH"], "χ": ["HH"], "ʔ": [],
+    "ɖ": ["D"], "ʈ": ["T"], "ɳ": ["N"], "ɲ": ["N", "Y"], "ɭ": ["L"], "ʎ": ["L"],
+    "ɕ": ["SH"], "ʑ": ["ZH"], "ʂ": ["SH"], "ʐ": ["ZH"], "c": ["K"], "ɟ": ["G"],
+    "y": ["UW"], "ʏ": ["UH"], "ø": ["EH"], "œ": ["EH"], "ɯ": ["UW"], "ɤ": ["AH"],
+    "ɨ": ["IH"], "ʉ": ["UW"], "ɵ": ["AH"], "ɘ": ["AH"], "ɞ": ["ER"], "ɶ": ["AA"],
     "ʁ": ["GH"], "ɣ": ["GH"], "ʀ": ["GH"], "ɢ": ["G"], "q": ["K"], "β": ["V"], "ʋ": ["V"],
 }
 
 
 FRIENDLY = {
     "TH": "TH", "DH": "TH", "SH": "SH", "ZH": "ZH", "CH": "CH", "JH": "J",
-    "NG": "NG", "HH": "H", "Y": "Y",
+    "NG": "NG", "HH": "H", "Y": "Y", FLAP: "R", "GH": "G",
+    # Vowels, as a child would read them.
+    "AA": "AH", "AE": "A", "AH": "UH", "AO": "AW", "AW": "OW", "AY": "EYE",
+    "EH": "E", "ER": "ER", "EY": "AY", "IH": "I", "IY": "EE", "OW": "OH",
+    "OY": "OY", "UH": "U", "UW": "OO",
+}
+
+# How to write heard sounds so a child or parent can read them ("ku-ching").
+SPELLING = {
+    "AA": "a", "AE": "a", "AH": "u", "AO": "o", "AW": "ow", "AY": "ai", "EH": "e",
+    "ER": "er", "EY": "ay", "IH": "i", "IY": "ee", "OW": "oh", "OY": "oy", "UH": "u",
+    "UW": "oo", "B": "b", "CH": "ch", "D": "d", "DH": "th", "F": "f", "G": "g",
+    "GH": "g", "HH": "h", "JH": "j", "K": "k", "L": "l", "M": "m", "N": "n",
+    "NG": "ng", "P": "p", "R": "r", "S": "s", "SH": "sh", "T": "t", "TH": "th",
+    "V": "v", "W": "w", "Y": "y", "Z": "z", "ZH": "zh", FLAP: "r",
 }
 
 _IPA_KEYS = sorted(IPA_TO_ARPA, key=len, reverse=True)
@@ -87,6 +118,8 @@ def _in_pairs(a, b, pairs):
 
 def substitution_cost(expected, heard):
     if expected == heard:
+        return 0.0
+    if heard == FLAP and expected in FLAP_MATCHES:
         return 0.0
     if is_vowel(expected) and is_vowel(heard):
         return 0.25 if _in_pairs(expected, heard, CLOSE_VOWELS) else 0.6
@@ -123,6 +156,7 @@ def words_of(text):
 
 
 def expected_options(target):
+    """Every way to say the target, as (phones, word index of each phone)."""
     words = words_of(target)
     if not words:
         return []
@@ -141,7 +175,11 @@ def expected_options(target):
 
     options = []
     for combo in product(*per_word):
-        options.append([p for phones in combo for p in phones])
+        phones, owners = [], []
+        for index, word_phones in enumerate(combo):
+            phones.extend(word_phones)
+            owners.extend([index] * len(word_phones))
+        options.append((phones, owners))
         if len(options) >= MAX_PRONUNCIATIONS:
             break
     return options
@@ -162,47 +200,60 @@ def ipa_to_arpa(ipa_text):
     return phones
 
 
-def align(expected, heard):
+def align(expected, heard, owners=None):
+    """Lines up the sounds that should be said with the sounds that were heard.
+
+    Returns the total cost and one step per sound: (expected, heard, word).
+    A missing sound has heard None; an extra sound has expected None. Extra
+    sounds before and after the target cost too, so "kuching" or "dog" are
+    not read as "cat" with a few extra sounds around it.
+    """
+    owners = owners or [0] * len(expected)
     n, m = len(expected), len(heard)
     cost = np.zeros((n + 1, m + 1))
     move = np.zeros((n + 1, m + 1), dtype=np.int8)
 
     for i in range(1, n + 1):
-        cost[i][0] = cost[i - 1][0] + deletion_cost(expected[i - 1], i == n)
+        cost[i][0] = cost[i - 1][0] + deletion_cost(expected[i - 1], _word_end(owners, i - 1))
         move[i][0] = 1
     for j in range(1, m + 1):
-        cost[0][j] = 0.0
+        cost[0][j] = cost[0][j - 1] + insertion_cost(heard[j - 1])
         move[0][j] = 2
 
     for i in range(1, n + 1):
+        last = _word_end(owners, i - 1)
         for j in range(1, m + 1):
-            inside = i < n
             choices = [
                 (cost[i - 1][j - 1] + substitution_cost(expected[i - 1], heard[j - 1]), 0),
-                (cost[i - 1][j] + deletion_cost(expected[i - 1], i == n), 1),
-                (cost[i][j - 1] + (insertion_cost(heard[j - 1]) if inside else 0.0), 2),
+                (cost[i - 1][j] + deletion_cost(expected[i - 1], last), 1),
+                (cost[i][j - 1] + insertion_cost(heard[j - 1]), 2),
             ]
             best = min(choices, key=lambda c: c[0])
             cost[i][j], move[i][j] = best
 
-    end = int(np.argmin(cost[n])) if m else 0
-    total = float(cost[n][end])
+    total = float(cost[n][m])
 
-    detail = []
-    i, j = n, end
-    while i > 0:
-        step = move[i][j] if j > 0 else 1
+    steps = []
+    i, j = n, m
+    while i > 0 or j > 0:
+        step = move[i][j] if i > 0 and j > 0 else (1 if j == 0 else 2)
         if step == 0:
-            detail.append((expected[i - 1], heard[j - 1]))
+            steps.append((expected[i - 1], heard[j - 1], owners[i - 1]))
             i -= 1
             j -= 1
         elif step == 1:
-            detail.append((expected[i - 1], None))
+            steps.append((expected[i - 1], None, owners[i - 1]))
             i -= 1
         else:
+            # An extra sound belongs to the word before it (the first word at the start).
+            steps.append((None, heard[j - 1], owners[i - 1] if i > 0 else 0))
             j -= 1
-    detail.reverse()
-    return total, detail
+    steps.reverse()
+    return total, steps
+
+
+def _word_end(owners, index):
+    return index == len(owners) - 1 or owners[index + 1] != owners[index]
 
 
 def load_model():
@@ -263,33 +314,28 @@ def recognise_phonemes(audio):
     return text
 
 
-def score_phones(expected_list, heard):
-    best = None
-    for expected in expected_list:
-        total, detail = align(expected, heard)
-        similarity = max(0.0, 1.0 - total / max(len(expected), 1))
-        if best is None or similarity > best[0]:
-            best = (similarity, expected, detail)
-    return best
-
-
-def consonant_errors(detail):
+def consonant_errors(steps):
+    """Sound mistakes worth telling the child about (extra sounds are left out)."""
     errors = []
-    for index, (expected, heard) in enumerate(detail):
-        if is_vowel(expected):
+    for index, (expected, heard, _) in enumerate(steps):
+        if expected is None:
             continue
+        last = all(later[0] is None for later in steps[index + 1:])
         if heard is None:
-            if index == len(detail) - 1 and expected in FINAL_STOPS:
+            if is_vowel(expected) or (last and expected in FINAL_STOPS):
                 continue
             errors.append((expected, heard))
+        elif is_vowel(expected):
+            if is_vowel(heard) and substitution_cost(expected, heard) >= 0.6:
+                errors.append((expected, heard))
         elif substitution_cost(expected, heard) >= 1.0:
             errors.append((expected, heard))
     return errors
 
 
-def to_score(similarity, expected, detail):
-    errors = len(consonant_errors(detail))
-    penalty = MISTAKE_PENALTY * min(1.0, SHORT_WORD_PHONES / max(len(expected), 1))
+def to_score(similarity, length, steps):
+    errors = len([e for e in consonant_errors(steps) if not is_vowel(e[0])])
+    penalty = MISTAKE_PENALTY * min(1.0, SHORT_WORD_PHONES / max(length, 1))
     by_errors = 100 - penalty * errors
     if similarity >= PERFECT_FROM:
         by_similarity = 100
@@ -298,40 +344,132 @@ def to_score(similarity, expected, detail):
     return int(round(max(0.0, min(by_similarity, by_errors))))
 
 
-def mistakes_from(detail):
+def mistakes_from(steps):
     found = []
-    for expected, heard in consonant_errors(detail):
+    for expected, heard in consonant_errors(steps):
         item = {"expected": friendly(expected), "heard": friendly(heard)}
         if item not in found:
             found.append(item)
-    found.sort(key=lambda m: m["heard"] is None)
+    # Wrong consonants first, then missing sounds, then vowels.
+    found.sort(key=lambda m: (m["heard"] is None, m["expected"] in _FRIENDLY_VOWELS))
     return found
 
 
-def assess(audio, target):
-    expected_list = expected_options(target)
-    if not expected_list:
+_FRIENDLY_VOWELS = {FRIENDLY[v] for v in VOWELS}
+
+
+def spell(phones):
+    """Readable spelling of heard sounds, split into beats: k UW CH IY NG -> "koo-cheeng"."""
+    if not phones:
+        return ""
+    beats, current, seen_vowel = [], "", False
+    for index, phone in enumerate(phones):
+        nxt = phones[index + 1] if index + 1 < len(phones) else None
+        # Start a new beat before a consonant that leads into a vowel.
+        if seen_vowel and not is_vowel(phone) and nxt is not None and is_vowel(nxt):
+            beats.append(current)
+            current, seen_vowel = "", False
+        sound = SPELLING.get(phone, "")
+        if phone == "IY" and nxt == "NG":
+            sound = "i"
+        current += sound
+        seen_vowel = seen_vowel or is_vowel(phone)
+    beats.append(current)
+    return "-".join(b for b in beats if b)
+
+
+def score_words(target, heard, said=""):
+    """Scores each word of the target. said is what Whisper wrote, used as a safety net."""
+    words = words_of(target)
+    options = expected_options(target)
+    if not options:
         return None
 
-    ipa = recognise_phonemes(audio)
-    if ipa is None:
-        return None
+    best = None
+    for expected, owners in options:
+        total, steps = align(expected, heard, owners)
+        similarity = 1.0 - total / max(len(expected), 1)
+        if best is None or similarity > best[0]:
+            best = (similarity, expected, owners, steps)
+    _, expected, owners, steps = best
 
+    said_words = set(words_of(said))
+    results = []
+    for index, word in enumerate(words):
+        word_steps = [s for s in steps if s[2] == index]
+        length = owners.count(index)
+        cost = 0.0
+        for k, (exp, got, _) in enumerate(word_steps):
+            if exp is None:
+                cost += insertion_cost(got)
+            elif got is None:
+                last = k == len(word_steps) - 1 or all(s[0] is None for s in word_steps[k + 1:])
+                cost += deletion_cost(exp, last)
+            else:
+                cost += substitution_cost(exp, got)
+        similarity = max(0.0, 1.0 - cost / max(length, 1))
+        score = to_score(similarity, length, word_steps)
+        heard_phones = [s[1] for s in word_steps if s[1] is not None]
+        # A different word (KUCING or DOG for CAT) gets nothing, unless Whisper
+        # clearly heard the target word itself.
+        different = score < WRONG_WORD_BELOW and word not in said_words
+        if different and not any(is_vowel(p) for p in heard_phones):
+            # Only a stray consonant (e.g. the T of "eat"): the word was not said.
+            heard_phones = []
+        results.append({
+            "word": word,
+            "score": 0 if different else score,
+            "heard": spell(heard_phones),
+            "different": different,
+            "mistakes": mistakes_from(word_steps),
+        })
+
+    overall = int(round(sum(r["score"] for r in results) / len(results)))
+    return {
+        "score": overall,
+        "expected": expected,
+        "words": results,
+        "mistakes": _merge(r["mistakes"] for r in results),
+        "heard_spelled": " ".join(r["heard"] for r in results if r["heard"]),
+    }
+
+
+def _merge(groups):
+    merged = []
+    for group in groups:
+        for item in group:
+            if item not in merged:
+                merged.append(item)
+    return merged
+
+
+def assess_phonemes(ipa, target, said=""):
     heard = ipa_to_arpa(ipa)
+    if not expected_options(target):
+        return None
     if not heard:
         return {
             "score": 0,
-            "expected": expected_list[0],
+            "expected": expected_options(target)[0][0],
             "heard": [],
             "ipa": ipa,
+            "words": [
+                {"word": w, "score": 0, "heard": "", "different": True, "mistakes": []}
+                for w in words_of(target)
+            ],
             "mistakes": [],
+            "heard_spelled": "",
         }
+    result = score_words(target, heard, said)
+    result["heard"] = heard
+    result["ipa"] = ipa
+    return result
 
-    similarity, expected, detail = score_phones(expected_list, heard)
-    return {
-        "score": to_score(similarity, expected, detail),
-        "expected": expected,
-        "heard": heard,
-        "ipa": ipa,
-        "mistakes": mistakes_from(detail),
-    }
+
+def assess(audio, target, said=""):
+    if not expected_options(target):
+        return None
+    ipa = recognise_phonemes(audio)
+    if ipa is None:
+        return None
+    return assess_phonemes(ipa, target, said)

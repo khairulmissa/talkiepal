@@ -11,11 +11,13 @@ const List<String> _titles = ['Great Job!', 'Awesome!', 'Well Done!', 'Super Sta
 
 /// Cheerful popup shown when the child gets it right.
 /// [detail] is optional extra text, e.g. the answer or a score.
+/// [note] is a small line under it, e.g. "I heard you say ... That works too!".
 Future<void> showSuccessDialog(
   BuildContext context, {
   required String nextLabel,
   required VoidCallback onNext,
   String? detail,
+  String? note,
 }) {
   final title = _titles[Random().nextInt(_titles.length)];
 
@@ -74,6 +76,18 @@ Future<void> showSuccessDialog(
                         fontSize: 17,
                         fontWeight: FontWeight.w700,
                         color: _pink,
+                      ),
+                    ),
+                  ],
+                  if (note != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      note,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF7A6A85),
                       ),
                     ),
                   ],
