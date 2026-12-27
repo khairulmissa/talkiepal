@@ -1,9 +1,11 @@
+import itertools
 import json
+import queue
 import random
 import threading
 import time
 
-from fastapi import FastAPI, HTTPException, Header
+from fastapi import FastAPI, HTTPException, Header, Request
 from pydantic import BaseModel, Field
 import requests
 
@@ -53,8 +55,43 @@ app.include_router(speech_router)
 OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
 MODEL_NAME = "llama3.2:3b"
 
-# Keep the model loaded in memory so kids do not wait for it to reload.
-OLLAMA_KEEP_ALIVE = "30m"
+OLLAMA_KEEP_ALIVE = -1
+
+QUIET_PATHS = {"/", "/health"}
+IDLE_SECONDS = 10
+
+_activity_lock = threading.Lock()
+_active_requests = 0
+_activity_seq = 0
+_last_activity = 0.0
+
+
+def mark_activity_start():
+    global _active_requests, _activity_seq
+    with _activity_lock:
+        _active_requests += 1
+        _activity_seq += 1
+
+
+def mark_activity_end():
+    global _active_requests, _last_activity
+    with _activity_lock:
+        _active_requests = max(0, _active_requests - 1)
+        _last_activity = time.time()
+
+
+def current_activity_seq() -> int:
+    with _activity_lock:
+        return _activity_seq
+
+
+def wait_until_idle():
+    while True:
+        with _activity_lock:
+            idle = _active_requests == 0 and time.time() - _last_activity >= IDLE_SECONDS
+        if idle:
+            return
+        time.sleep(1)
 
 
 def warm_up_model():
@@ -71,9 +108,9 @@ def warm_up_model():
 
 @app.on_event("startup")
 def start_warm_up():
-    # Run in the background so the server starts immediately.
     threading.Thread(target=warm_up_model, daemon=True).start()
     load_whisper_in_background()
+    start_practice_stock()
 
 
 SYSTEM_PROMPT = """
@@ -204,6 +241,17 @@ def home():
     }
 
 
+@app.middleware("http")
+async def track_activity(request: Request, call_next):
+    if request.url.path in QUIET_PATHS:
+        return await call_next(request)
+    mark_activity_start()
+    try:
+        return await call_next(request)
+    finally:
+        mark_activity_end()
+
+
 @app.get("/health")
 def health():
     return {
@@ -229,6 +277,7 @@ def chat(request: ChatRequest):
             json={
                 "model": MODEL_NAME,
                 "stream": False,
+                "keep_alive": OLLAMA_KEEP_ALIVE,
                 "messages": [
                     {
                         "role": "system",
@@ -761,6 +810,7 @@ class ExerciseResponse(BaseModel):
     level: str
     topic: str
     exercises: list[Exercise]
+    ready: bool = True
 
 
 def build_exercise_prompt(level: str, topic: str, count: int, exclude: list[str],
@@ -856,57 +906,252 @@ def clean_exercises(raw_items, level: str, topic: str, count: int, exclude: list
     return cleaned
 
 
-def ask_llama_json(prompt: str, schema: dict, num_predict: int) -> dict:
-    """Ask Llama for JSON that follows the schema. Raises HTTPException on failure."""
-    try:
-        response = requests.post(
-            OLLAMA_URL,
-            json={
-                "model": MODEL_NAME,
-                "stream": False,
-                "keep_alive": OLLAMA_KEEP_ALIVE,
-                "format": schema,
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": "You create safe English speaking practice for young children. You always reply with valid JSON only."
-                    },
-                    {
-                        "role": "user",
-                        "content": prompt
-                    }
-                ],
-                "options": {
-                    # Higher temperature so each session gets new content.
-                    "temperature": 0.9,
-                    "num_predict": num_predict
+STOCK_FILE = BASE_DIR / "practice_stock.json"
+STOCK_SIZE = 2
+STOCK_BATCH = 10
+STOCK_MAX_FAILS = 3
+STOCK_MIN_ITEMS = 6
+
+_stock_lock = threading.Lock()
+_stock: dict = {}
+_refill_queue: queue.PriorityQueue = queue.PriorityQueue()
+_refill_order = itertools.count()
+_stock_started = False
+
+
+class LlamaCancelled(Exception):
+    pass
+
+
+def ask_llama_json_background(prompt: str, schema: dict, num_predict: int) -> dict:
+    started_seq = current_activity_seq()
+    parts = []
+    with requests.post(
+        OLLAMA_URL,
+        json={
+            "model": MODEL_NAME,
+            "stream": True,
+            "keep_alive": OLLAMA_KEEP_ALIVE,
+            "format": schema,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "You create safe English speaking practice for young children. You always reply with valid JSON only."
+                },
+                {
+                    "role": "user",
+                    "content": prompt
                 }
-            },
-            timeout=180
-        )
-
+            ],
+            "options": {
+                "temperature": 0.9,
+                "num_predict": num_predict
+            }
+        },
+        stream=True,
+        timeout=(5, 300)
+    ) as response:
         response.raise_for_status()
+        for line in response.iter_lines():
+            if current_activity_seq() != started_seq:
+                raise LlamaCancelled()
+            if not line:
+                continue
+            chunk = json.loads(line)
+            parts.append(chunk.get("message", {}).get("content", ""))
+            if chunk.get("done"):
+                break
+    return json.loads("".join(parts))
 
-        return json.loads(response.json()["message"]["content"])
 
-    except requests.Timeout:
-        raise HTTPException(
-            status_code=504,
-            detail="Llama took too long to respond."
+def stock_key(spec: dict) -> str:
+    return json.dumps([spec["kind"], spec.get("level", ""), spec.get("topic", "")], ensure_ascii=False)
+
+
+def stock_label(spec: dict) -> str:
+    return "/".join(part for part in (spec["kind"], spec.get("level", ""), spec.get("topic", "")) if part)
+
+
+def item_texts(kind: str, item: dict) -> list[str]:
+    if kind == "exercises":
+        return [item["word"]]
+    if kind == "questions":
+        return [item["question"]]
+    return [item["a"]["word"], item["b"]["word"]]
+
+
+def default_stock_specs() -> list[dict]:
+    specs = [
+        {"kind": "exercises", "level": level, "topic": topic, "hint": "", "suggested": []}
+        for level, topics in LEVEL_TOPICS.items()
+        for topic in topics
+    ]
+    specs += [
+        {"kind": "questions", "topic": topic, "hint": "", "examples": []}
+        for topic in QUESTION_TOPICS
+    ]
+    specs.append({"kind": "pairs"})
+    return specs
+
+
+def save_stock_locked():
+    try:
+        tmp = STOCK_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(_stock, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, STOCK_FILE)
+    except OSError as exc:
+        print(f"[practice-stock] could not save: {exc}", flush=True)
+
+
+def load_stock_locked():
+    try:
+        data = json.loads(STOCK_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(data, dict):
+        return
+    for entry in data.values():
+        if isinstance(entry, dict) and isinstance(entry.get("spec"), dict) and "kind" in entry["spec"]:
+            _stock[stock_key(entry["spec"])] = {
+                "spec": entry["spec"],
+                "sets": [s for s in entry.get("sets", []) if isinstance(s, list)],
+                "recent": [t for t in entry.get("recent", []) if isinstance(t, str)],
+                "fails": 0,
+            }
+
+
+def queue_refill(key: str, urgent: bool):
+    _refill_queue.put((0 if urgent else 1, next(_refill_order), key))
+
+
+def take_from_stock(spec: dict, exclude: list[str], count: int) -> list[dict]:
+    key = stock_key(spec)
+    kind = spec["kind"]
+    blocked = {text.strip().lower() for text in exclude}
+    served = []
+
+    with _stock_lock:
+        entry = _stock.setdefault(key, {"spec": spec, "sets": [], "recent": [], "fails": 0})
+        entry["spec"] = spec
+        entry["fails"] = 0
+        while entry["sets"] and not served:
+            items = entry["sets"].pop(0)
+            fresh = [
+                item for item in items
+                if not any(text.lower() in blocked for text in item_texts(kind, item))
+            ]
+            if len(fresh) >= max(1, min(count, 3)):
+                served = fresh[:count]
+        if served:
+            entry["recent"] = (entry["recent"] + [t for item in served for t in item_texts(kind, item)])[-30:]
+        save_stock_locked()
+
+    queue_refill(key, urgent=True)
+    return served
+
+
+def generate_stock_set(spec: dict, exclude: list[str]) -> list[dict]:
+    kind = spec["kind"]
+    if kind == "exercises":
+        data = ask_llama_json_background(
+            build_exercise_prompt(spec["level"], spec["topic"], STOCK_BATCH, exclude,
+                                  spec.get("hint", ""), spec.get("suggested", [])),
+            EXERCISE_SCHEMA,
+            num_predict=800
         )
-
-    except requests.RequestException:
-        raise HTTPException(
-            status_code=503,
-            detail="Cannot connect to Llama. Check Ollama."
+        items = clean_exercises(data["exercises"], spec["level"], spec["topic"], STOCK_BATCH, exclude)
+    elif kind == "questions":
+        data = ask_llama_json_background(
+            build_question_prompt(spec["topic"], STOCK_BATCH, exclude,
+                                  spec.get("hint", ""), spec.get("examples", [])),
+            QUESTION_SCHEMA,
+            num_predict=1700
         )
-
-    except (KeyError, TypeError, ValueError):
-        # json.JSONDecodeError is a ValueError
-        raise HTTPException(
-            status_code=502,
-            detail="Invalid response from Llama."
+        items = clean_questions(data["questions"], STOCK_BATCH, exclude)
+    else:
+        data = ask_llama_json_background(
+            build_pair_prompt(STOCK_BATCH, exclude),
+            PAIR_SCHEMA,
+            num_predict=900
         )
+        items = clean_pairs(data["pairs"], STOCK_BATCH, exclude)
+    return [item.model_dump() for item in items]
+
+
+def refill_worker():
+    while True:
+        priority, _, key = _refill_queue.get()
+        wait_until_idle()
+
+        with _stock_lock:
+            entry = _stock.get(key)
+            if entry is None or len(entry["sets"]) >= STOCK_SIZE or entry["fails"] >= STOCK_MAX_FAILS:
+                continue
+            spec = entry["spec"]
+            kind = spec["kind"]
+            stocked = [t for items in entry["sets"] for item in items for t in item_texts(kind, item)]
+            if entry["fails"] == 0:
+                exclude = (entry["recent"] + stocked)[-40:]
+            elif entry["fails"] == 1:
+                exclude = entry["recent"][-10:]
+            else:
+                exclude = []
+
+        started = time.time()
+        try:
+            items = generate_stock_set(spec, exclude)
+        except LlamaCancelled:
+            queue_refill_with(priority, key)
+            continue
+        except requests.RequestException:
+            print("[practice-stock] Ollama not reachable, trying again in 30s", flush=True)
+            time.sleep(30)
+            queue_refill_with(priority, key)
+            continue
+        except (KeyError, TypeError, ValueError, AttributeError):
+            items = []
+
+        got = len(items)
+        if exclude and got < STOCK_MIN_ITEMS:
+            items = []
+
+        with _stock_lock:
+            entry = _stock.get(key)
+            if entry is None:
+                continue
+            if items:
+                entry["sets"].append(items)
+                entry["fails"] = 0
+                save_stock_locked()
+            else:
+                entry["fails"] += 1
+            need_more = len(entry["sets"]) < STOCK_SIZE and entry["fails"] < STOCK_MAX_FAILS
+            ready = len(entry["sets"])
+
+        result = f"{got} items" if items else (f"only {got} items, retry" if got else "invalid reply")
+        print(f"[practice-stock] {stock_label(spec)}: {result} in {time.time() - started:.1f}s, stock {ready}/{STOCK_SIZE}", flush=True)
+
+        if need_more:
+            queue_refill_with(priority, key)
+
+
+def queue_refill_with(priority: int, key: str):
+    _refill_queue.put((priority, next(_refill_order), key))
+
+
+def start_practice_stock():
+    global _stock_started
+    with _stock_lock:
+        if _stock_started:
+            return
+        _stock_started = True
+        load_stock_locked()
+        for spec in default_stock_specs():
+            _stock.setdefault(stock_key(spec), {"spec": spec, "sets": [], "recent": [], "fails": 0})
+        keys = list(_stock)
+    for key in keys:
+        queue_refill(key, urgent=False)
+    threading.Thread(target=refill_worker, daemon=True).start()
 
 
 @app.post("/generate-exercises", response_model=ExerciseResponse)
@@ -929,29 +1174,24 @@ def generate_exercises(request: ExerciseRequest):
                 detail=f"Unknown topic for {level}: {request.topic}"
             )
 
-    started = time.time()
+    spec = {
+        "kind": "exercises",
+        "level": level,
+        "topic": topic,
+        "hint": request.hint.strip(),
+        "suggested": [w.strip().upper() for w in request.suggested_words if w.strip()][:30],
+    }
+    items = take_from_stock(spec, request.exclude, request.count)
 
-    data = ask_llama_json(
-        build_exercise_prompt(level, topic, request.count, request.exclude,
-                              request.hint, request.suggested_words),
-        EXERCISE_SCHEMA,
-        num_predict=800
+    print(f"[generate-exercises] {level}/{topic}: {len(items)} words from stock" if items
+          else f"[generate-exercises] {level}/{topic}: stock empty, app uses offline words", flush=True)
+
+    return ExerciseResponse(
+        level=level,
+        topic=topic,
+        exercises=[Exercise(**item) for item in items],
+        ready=bool(items)
     )
-
-    try:
-        exercises = clean_exercises(data["exercises"], level, topic, request.count, request.exclude)
-    except (KeyError, TypeError):
-        exercises = []
-
-    if not exercises:
-        raise HTTPException(
-            status_code=502,
-            detail="Invalid response from Llama."
-        )
-
-    print(f"[generate-exercises] {level}/{topic}: {len(exercises)} words in {time.time() - started:.1f}s")
-
-    return ExerciseResponse(level=level, topic=topic, exercises=exercises)
 
 
 # ---------------------------------------------------------------
@@ -1011,6 +1251,7 @@ class Question(BaseModel):
 class QuestionResponse(BaseModel):
     topic: str
     questions: list[Question]
+    ready: bool = True
 
 
 def build_question_prompt(topic: str, count: int, exclude: list[str],
@@ -1105,29 +1346,27 @@ def generate_questions(request: QuestionRequest):
 
     topic = request.topic.strip()
 
-    started = time.time()
+    spec = {
+        "kind": "questions",
+        "topic": topic,
+        "hint": request.hint.strip(),
+        "examples": [list(e) for e in request.examples[:20]],
+    }
+    items = take_from_stock(spec, request.exclude, request.count)
 
-    data = ask_llama_json(
-        build_question_prompt(topic, request.count, request.exclude,
-                              request.hint, request.examples),
-        QUESTION_SCHEMA,
-        num_predict=1700
+    for item in items:
+        correct = item["options"][item["correct_index"]]
+        random.shuffle(item["options"])
+        item["correct_index"] = item["options"].index(correct)
+
+    print(f"[generate-questions] {topic}: {len(items)} questions from stock" if items
+          else f"[generate-questions] {topic}: stock empty, app uses offline questions", flush=True)
+
+    return QuestionResponse(
+        topic=topic,
+        questions=[Question(**item) for item in items],
+        ready=bool(items)
     )
-
-    try:
-        questions = clean_questions(data["questions"], request.count, request.exclude)
-    except (KeyError, TypeError):
-        questions = []
-
-    if not questions:
-        raise HTTPException(
-            status_code=502,
-            detail="Invalid response from Llama."
-        )
-
-    print(f"[generate-questions] {topic}: {len(questions)} questions in {time.time() - started:.1f}s")
-
-    return QuestionResponse(topic=topic, questions=questions)
 
 
 # ---------------------------------------------------------------
@@ -1172,6 +1411,7 @@ class MinimalPair(BaseModel):
 
 class PairResponse(BaseModel):
     pairs: list[MinimalPair]
+    ready: bool = True
 
 
 def build_pair_prompt(count: int, exclude: list[str]) -> str:
@@ -1250,25 +1490,12 @@ def clean_pairs(raw_items, count: int, exclude: list[str]) -> list[MinimalPair]:
 @app.post("/generate-minimal-pairs", response_model=PairResponse)
 def generate_minimal_pairs(request: PairRequest):
 
-    started = time.time()
+    items = take_from_stock({"kind": "pairs"}, request.exclude, request.count)
 
-    data = ask_llama_json(
-        build_pair_prompt(request.count, request.exclude),
-        PAIR_SCHEMA,
-        num_predict=900
+    print(f"[generate-minimal-pairs] {len(items)} pairs from stock" if items
+          else "[generate-minimal-pairs] stock empty, app uses offline pairs", flush=True)
+
+    return PairResponse(
+        pairs=[MinimalPair(**item) for item in items],
+        ready=bool(items)
     )
-
-    try:
-        pairs = clean_pairs(data["pairs"], request.count, request.exclude)
-    except (KeyError, TypeError):
-        pairs = []
-
-    if not pairs:
-        raise HTTPException(
-            status_code=502,
-            detail="Invalid response from Llama."
-        )
-
-    print(f"[generate-minimal-pairs] {len(pairs)} pairs in {time.time() - started:.1f}s")
-
-    return PairResponse(pairs=pairs)

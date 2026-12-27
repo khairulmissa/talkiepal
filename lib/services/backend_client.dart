@@ -4,7 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:talkiepal/config/api_config.dart';
 
 const Duration _healthTimeout = Duration(seconds: 3);
-const Duration _requestTimeout = Duration(seconds: 150);
+const Duration _requestTimeout = Duration(seconds: 10);
 
 /// Sends a JSON request to the AI backend and returns the decoded reply.
 ///
