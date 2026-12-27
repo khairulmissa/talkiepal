@@ -45,11 +45,23 @@ class SoundMistake(BaseModel):
     heard: str | None = None
 
 
+class WordScore(BaseModel):
+    word: str
+    score: int
+    # What the child said for this word, spelled from the sounds ("koo-cheeng").
+    heard: str
+    # True when it sounded like a different word, so it got 0.
+    different: bool
+    mistakes: list[SoundMistake]
+
+
 class Pronunciation(BaseModel):
     score: int
     expected: list[str]
     heard: list[str]
     mistakes: list[SoundMistake]
+    words: list[WordScore] = []
+    heard_spelled: str = ""
 
 
 class TranscribeResponse(BaseModel):
@@ -247,25 +259,43 @@ def transcribe(
         heard=True,
         reason="ok",
         seconds=seconds,
-        pronunciation=check_pronunciation(prepared, target),
+        pronunciation=check_pronunciation(prepared, target, text),
     )
 
 
-def check_pronunciation(audio: np.ndarray, target: str):
+def check_pronunciation(audio: np.ndarray, target: str, said: str = ""):
     target = target.strip()
     if not target or not pronunciation.is_ready():
         return None
     try:
-        result = pronunciation.assess(audio, target)
+        result = pronunciation.assess(audio, target, said)
     except Exception as error:
         print(f"PHONEME CHECK FAILED: {error}", flush=True)
         return None
     if result is None:
         return None
-    print(f"PHONEME {target!r}: expected {result['expected']} heard {result['ipa']!r} -> {result['score']}", flush=True)
+    per_word = " ".join(
+        f"{w['word']}={w['score']}{'(different)' if w['different'] else ''}" for w in result["words"]
+    )
+    print(
+        f"PHONEME {target!r}: expected {result['expected']} heard {result['ipa']!r} "
+        f"({result['heard_spelled']}) -> {result['score']} [{per_word}]",
+        flush=True,
+    )
     return Pronunciation(
         score=result["score"],
         expected=result["expected"],
         heard=result["heard"],
         mistakes=[SoundMistake(**m) for m in result["mistakes"]],
+        words=[
+            WordScore(
+                word=w["word"],
+                score=w["score"],
+                heard=w["heard"],
+                different=w["different"],
+                mistakes=[SoundMistake(**m) for m in w["mistakes"]],
+            )
+            for w in result["words"]
+        ],
+        heard_spelled=result["heard_spelled"],
     )

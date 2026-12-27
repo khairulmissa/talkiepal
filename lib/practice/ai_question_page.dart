@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:talkiepal/game_page.dart';
 import 'package:talkiepal/profile_page.dart';
 import 'package:talkiepal/services/question_service.dart';
+import 'package:talkiepal/services/speech_score.dart';
 import 'package:talkiepal/services/speech_service.dart';
 import 'package:talkiepal/practice/practice_session.dart';
 import 'package:talkiepal/practice/result_page.dart';
@@ -155,22 +156,34 @@ class _AiQuestionPageState extends State<AiQuestionPage> with HoldToSpeak {
 
   @override
   void onSpeechChecked(SpeechCheck check) {
-    final heardText = check.heard.join(' ').toLowerCase().trim();
-    final correctAnswer = currentQuestion.options[currentQuestion.correctIndex].toLowerCase().trim();
+    final options = currentQuestion.options;
+    final correct = currentQuestion.correctIndex;
 
-    final bool isCorrect = heardText.isNotEmpty &&
-        (check.score >= 60 ||
-            heardText.contains(correctAnswer) ||
-            correctAnswer.contains(heardText));
+    // How close the child's words are to each answer. Their own answer, e.g.
+    // "I sleep at 2 o'clock" or "I sleep at night", still counts when it is
+    // closest to the right answer and shares at least half of its words.
+    final closeness = [for (final option in options) scoreSpeech(option, check.heard)];
+    final rightCloseness = closeness[correct];
+    final bool isCorrect = check.heard.isNotEmpty &&
+        rightCloseness >= _sameIdeaFrom &&
+        closeness.every((c) => c <= rightCloseness);
 
     session.recordAnswer(currentQuestion.question, correct: isCorrect);
 
     if (isCorrect) {
-      _showResultDialog();
+      // Not word for word: say what was heard so the child knows it was accepted.
+      final ownWords = rightCloseness < _wordForWordFrom ? check.heard.first.trim() : null;
+      _showResultDialog(ownWords: ownWords);
     } else {
       _showTryAgainDialog();
     }
   }
+
+  /// Shares at least half of the right answer's words.
+  static const int _sameIdeaFrom = 50;
+
+  /// Said (almost) exactly the right answer.
+  static const int _wordForWordFrom = 90;
 
   @override
   String get speakTarget => currentQuestion.options[currentQuestion.correctIndex];
@@ -262,12 +275,13 @@ class _AiQuestionPageState extends State<AiQuestionPage> with HoldToSpeak {
     }
   }
 
-  void _showResultDialog() {
+  void _showResultDialog({String? ownWords}) {
     final bool isLastQuestion = currentIndex == questions.length - 1;
 
     showSuccessDialog(
       context,
       detail: '"${currentQuestion.options[currentQuestion.correctIndex]}"',
+      note: ownWords == null ? null : 'I heard you say "$ownWords". That works too! 👍',
       nextLabel: isLastQuestion ? 'FINISH →' : 'NEXT →',
       onNext: _goToNextQuestion,
     );

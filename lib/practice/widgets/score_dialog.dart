@@ -48,6 +48,11 @@ Future<void> showScoreDialog(
   final latest = PronunciationResult.latest;
   final pronunciation = latest != null && latest.target == target.trim() ? latest : null;
   final soundTip = heardNothing || score >= ScoreBand.great ? null : pronunciation?.tip;
+  // Said something else, e.g. KUCING or DOG for CAT: 0 marks.
+  final differentWord = !heardNothing && (pronunciation?.isDifferentWord ?? false);
+  final words = heardNothing ? const <WordResult>[] : pronunciation?.words ?? const <WordResult>[];
+  final showWords = words.length > 1;
+  final heardNote = heardNothing || differentWord ? null : _heardNote(score, heard, pronunciation);
 
   final String emoji;
   final String title;
@@ -62,6 +67,13 @@ Future<void> showScoreDialog(
     hint = target.trim().contains(' ')
         ? 'Speak a little louder, close to the phone.'
         : 'Wait for the red button, then say it a little longer and louder.';
+  } else if (differentWord) {
+    emoji = '🤔';
+    title = 'Oops! Different Word';
+    detail = pronunciation!.heardSpelled.isEmpty
+        ? 'Let\'s say "$target"'
+        : 'I heard "${pronunciation.heardSpelled}"';
+    hint = 'Let\'s say "$target"! Listen first, then try again.';
   } else if (score >= ScoreBand.great) {
     emoji = '🎉';
     title = 'Amazing!';
@@ -118,6 +130,10 @@ Future<void> showScoreDialog(
                     const SizedBox(height: 14),
                     ScoreBar(score: score),
                   ],
+                  if (showWords) ...[
+                    const SizedBox(height: 12),
+                    _WordChips(words: words),
+                  ],
                   const SizedBox(height: 10),
                   Text(
                     detail,
@@ -130,15 +146,11 @@ Future<void> showScoreDialog(
                     textAlign: TextAlign.center,
                     style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: _soft),
                   ),
-                  if (!heardNothing) ...[
+                  if (heardNote != null) ...[
                     const SizedBox(height: 6),
-                    // What the phone heard, for parents and therapists.
+                    // What was heard, for parents and therapists.
                     Text(
-                      pronunciation == null
-                          ? 'I heard: "${heard.first}"'
-                          : pronunciation.mistakes.isEmpty
-                              ? 'All sounds clear ✓'
-                              : 'Sounds to fix: ${pronunciation.summary}',
+                      heardNote,
                       textAlign: TextAlign.center,
                       style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: _soft),
                     ),
@@ -183,6 +195,58 @@ Future<void> showScoreDialog(
       );
     },
   );
+}
+
+/// The small line under the hint: what was heard and which sounds to fix.
+String? _heardNote(int score, List<String> heard, PronunciationResult? pronunciation) {
+  // No sound check (phone recogniser, or a word not in the dictionary).
+  if (pronunciation == null) return 'I heard: "${heard.first}"';
+
+  if (pronunciation.isSentence) {
+    final weak = pronunciation.words.where((w) => w.score < ScoreBand.pass).take(2).toList();
+    if (weak.isEmpty) return score >= ScoreBand.great ? 'All words clear ✓' : null;
+    return weak
+        .map((w) => w.heard.isEmpty ? '"${w.word}": I didn\'t hear it' : '"${w.word}": I heard "${w.heard}"')
+        .join('\n');
+  }
+
+  if (score >= ScoreBand.great) return 'All sounds clear ✓';
+  final lines = <String>[
+    if (pronunciation.heardSpelled.isNotEmpty) 'I heard "${pronunciation.heardSpelled}"',
+    if (pronunciation.mistakes.isNotEmpty) 'Sounds to fix: ${pronunciation.summary}',
+  ];
+  return lines.isEmpty ? null : lines.join('\n');
+}
+
+/// Each word of a sentence with its own colour: green ✓ good, orange almost, red ✗ wrong word.
+class _WordChips extends StatelessWidget {
+  final List<WordResult> words;
+
+  const _WordChips({required this.words});
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      alignment: WrapAlignment.center,
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (final w in words)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: ScoreBand.lightColorFor(w.score),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: ScoreBand.colorFor(w.score), width: 1.5),
+            ),
+            child: Text(
+              '${w.word} ${w.score >= ScoreBand.pass ? '✓' : (w.different ? '✗' : '~')}',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: ScoreBand.colorFor(w.score)),
+            ),
+          ),
+      ],
+    );
+  }
 }
 
 /// Bar with the speaking score, coloured by band.
