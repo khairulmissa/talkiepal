@@ -255,11 +255,19 @@ abstract final class ExerciseService {
         for (final item in data['exercises'] as List) _buildExercise(item['word'] as String, item['emoji'] as String),
       ];
       if (exercises.isEmpty) {
-        throw Exception('No exercises returned');
+        return ExerciseResult(exercises: _offlineExercises(level, topic, count, suggested), isOffline: false);
       }
 
       final updated = [...recent, ...exercises.map((e) => e.word)];
       _recentWords[key] = updated.sublist(max(0, updated.length - _recentLimit));
+
+      if (exercises.length < count) {
+        final used = exercises.map((e) => e.word).toSet();
+        final extra = _offlineExercises(level, topic, 100, suggested).where((e) => used.add(e.word));
+        exercises
+          ..addAll(extra.take(count - exercises.length))
+          ..shuffle(Random());
+      }
 
       return ExerciseResult(exercises: exercises, isOffline: false);
     } catch (_) {

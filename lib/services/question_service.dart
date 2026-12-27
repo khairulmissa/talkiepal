@@ -103,12 +103,20 @@ class QuestionService {
           .toList();
 
       if (questions.isEmpty) {
-        throw Exception('No questions returned');
+        return QuestionResult(questions: _offlineQuestionsFor(topic, count, examples), isOffline: false);
       }
 
       // Remember the last 20 questions for this topic.
       final updated = [...recent, ...questions.map((q) => q.question)];
       _recentQuestions[topic] = updated.sublist(max(0, updated.length - 20));
+
+      if (questions.length < count) {
+        final used = questions.map((q) => q.question.toLowerCase()).toSet();
+        final extra = _offlineQuestionsFor(topic, 100, examples).where((q) => used.add(q.question.toLowerCase()));
+        questions
+          ..addAll(extra.take(count - questions.length))
+          ..shuffle(Random());
+      }
 
       return QuestionResult(questions: questions, isOffline: false);
     } catch (_) {

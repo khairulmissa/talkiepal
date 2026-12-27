@@ -30,7 +30,7 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.middleware.cors import CORSMiddleware
 
-from ai_backend.main import app as ai_app
+from ai_backend.main import app as ai_app, track_activity
 from admin_backend.main import app as admin_app
 
 # Import additional routers
@@ -57,6 +57,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.middleware("http")(track_activity)
+
 # =====================================================
 # COMBINE EXISTING ROUTES
 # =====================================================
