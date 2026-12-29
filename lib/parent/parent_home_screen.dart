@@ -22,6 +22,7 @@ import '../services/notification_service.dart';
 
 import 'add_child_profile_screen.dart';
 import 'parent_ai_chat_screen.dart';
+import 'parent_incoming_call_listener.dart';
 import 'parent_progress_screen.dart';
 import 'widgets/therapist_feedback_report.dart';
 import 'widgets/parent_ui.dart';
@@ -199,142 +200,144 @@ class _ParentHomeScreenState extends State<ParentHomeScreen> {
   Widget build(BuildContext context) {
     final name = parent?.name ?? '';
 
-    return ParentPage(
-      tab: ParentTab.home,
-      header: ParentHeader(
-        titleWidget: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              _greeting,
-              style: const TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: Colors.white70,
-              ),
-            ),
-            Text(
-              name.isEmpty ? 'Welcome 👋' : '$name 👋',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.w800,
-                color: Colors.white,
-              ),
-            ),
-          ],
-        ),
-        trailing: Row(
-          children: [
-            NotificationBadge(
-              child: ParentHeaderButton(
-                Icons.notifications_none_rounded,
-                onTap: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => const NotificationScreen(),
-                    ),
-                  );
-                },
-              ),
-            ),
-            const SizedBox(width: 8),
-            GestureDetector(
-              onTap: () => openParentTab(
-                context,
-                ParentTab.profile,
-                from: ParentTab.home,
-              ),
-              child: _ParentHomePhoto(name: name),
-            ),
-          ],
-        ),
-        below: children.isEmpty && isLoading
-            ? null
-            : ParentChildPicker(
-                children: children,
-                selectedId: child?.id,
-                onSelect: _open,
-                onAdd: _addChild,
-              ),
-      ),
-      children: [
-        _FreeTalkCard(
-          onTap: () => Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const ParentAiChatScreen()),
-          ),
-        ),
-        if (isLoading)
-          const Padding(
-            padding: EdgeInsets.all(40),
-            child: Center(
-              child: CircularProgressIndicator(color: ParentColors.purple),
-            ),
-          )
-        else if (error != null)
-          ParentCard(
-            child: Text(error!, style: const TextStyle(color: Colors.red)),
-          )
-        else if (child == null)
-          _NoChildCard(onAdd: _addChild)
-        else
-          _ChildCard(
-            child: child!,
-            report: report,
-            isOpening: isOpeningKid,
-            onPlay: () => _playAs(child!),
-          ),
-        _buildActions(),
-        _buildUpcoming(),
-        ParentCard(
-          color: ParentColors.yellowLight,
-          child: Row(
+    return ParentIncomingCallListener(
+      child: ParentPage(
+        tab: ParentTab.home,
+        header: ParentHeader(
+          titleWidget: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('💡', style: TextStyle(fontSize: 24)),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      child?.targetSound == null
-                          ? 'Practice tip'
-                          : 'Tip for /${child!.targetSound}/',
-                      style: const TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w800,
-                        color: ParentColors.ink,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      _tipFor(child?.targetSound),
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w500,
-                        color: ParentColors.ink,
-                        height: 1.35,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'General suggestion, not a diagnosis.',
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w500,
-                        color: ParentColors.soft,
-                      ),
-                    ),
-                  ],
+              Text(
+                _greeting,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white70,
+                ),
+              ),
+              Text(
+                name.isEmpty ? 'Welcome 👋' : '$name 👋',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                  color: Colors.white,
                 ),
               ),
             ],
           ),
+          trailing: Row(
+            children: [
+              NotificationBadge(
+                child: ParentHeaderButton(
+                  Icons.notifications_none_rounded,
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const NotificationScreen(),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              GestureDetector(
+                onTap: () => openParentTab(
+                  context,
+                  ParentTab.profile,
+                  from: ParentTab.home,
+                ),
+                child: _ParentHomePhoto(name: name),
+              ),
+            ],
+          ),
+          below: children.isEmpty && isLoading
+              ? null
+              : ParentChildPicker(
+                  children: children,
+                  selectedId: child?.id,
+                  onSelect: _open,
+                  onAdd: _addChild,
+                ),
         ),
-      ],
+        children: [
+          _FreeTalkCard(
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const ParentAiChatScreen()),
+            ),
+          ),
+          if (isLoading)
+            const Padding(
+              padding: EdgeInsets.all(40),
+              child: Center(
+                child: CircularProgressIndicator(color: ParentColors.purple),
+              ),
+            )
+          else if (error != null)
+            ParentCard(
+              child: Text(error!, style: const TextStyle(color: Colors.red)),
+            )
+          else if (child == null)
+            _NoChildCard(onAdd: _addChild)
+          else
+            _ChildCard(
+              child: child!,
+              report: report,
+              isOpening: isOpeningKid,
+              onPlay: () => _playAs(child!),
+            ),
+          _buildActions(),
+          _buildUpcoming(),
+          ParentCard(
+            color: ParentColors.yellowLight,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('💡', style: TextStyle(fontSize: 24)),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        child?.targetSound == null
+                            ? 'Practice tip'
+                            : 'Tip for /${child!.targetSound}/',
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          color: ParentColors.ink,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        _tipFor(child?.targetSound),
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: ParentColors.ink,
+                          height: 1.35,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'General suggestion, not a diagnosis.',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w500,
+                          color: ParentColors.soft,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
