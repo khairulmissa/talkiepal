@@ -5,6 +5,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import '../services/video_call_service.dart';
+import '../shared/call_ringing_screen.dart';
+import '../services/call_ringtone_service.dart';
 import 'parent_video_call_screen.dart';
 
 /// Mount once on the parent Home route, not separately on every tab.
@@ -24,7 +26,6 @@ class ParentIncomingCallListener extends StatefulWidget {
 
 class _ParentIncomingCallListenerState
     extends State<ParentIncomingCallListener> with WidgetsBindingObserver {
-  static const _purple = Color(0xFF8154AA);
   static const _ringingLimit = Duration(seconds: 65);
 
   // An extra safeguard if two parent Home routes are accidentally mounted.
@@ -199,6 +200,7 @@ class _ParentIncomingCallListenerState
       final answer = await _askToAccept(
         callId: callId,
         therapistName: therapistName,
+        therapistId: appointment['therapistId'] as String,
         childName: childName,
         wait: wait,
       );
@@ -274,32 +276,21 @@ class _ParentIncomingCallListenerState
   Future<bool?> _askToAccept({
     required String callId,
     required String therapistName,
+    required String therapistId,
     required String childName,
     required Duration wait,
   }) async {
     final navigator = Navigator.of(context, rootNavigator: true);
-    final route = DialogRoute<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) => AlertDialog(
-        icon: const Icon(Icons.video_call_rounded, color: _purple, size: 42),
-        title: const Text('Incoming therapy call'),
-        content: Text(
-          '$therapistName is calling for $childName.',
-          textAlign: TextAlign.center,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Decline'),
-          ),
-          FilledButton.icon(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            style: FilledButton.styleFrom(backgroundColor: _purple),
-            icon: const Icon(Icons.videocam_rounded),
-            label: const Text('Accept'),
-          ),
-        ],
+    final sound = CallRingtone(incoming: true);
+    final route = MaterialPageRoute<bool>(
+      fullscreenDialog: true,
+      builder: (_) => CallRingingScreen(
+        incoming: true,
+        otherName: therapistName,
+        otherId: therapistId,
+        otherIsTherapist: true,
+        childName: childName,
+        sound: sound,
       ),
     );
     _ownedRoute = route;
@@ -313,6 +304,7 @@ class _ParentIncomingCallListenerState
       return await result;
     } finally {
       timer.cancel();
+      await sound.close();
       await subscription.cancel();
       if (identical(_ownedRoute, route)) _ownedRoute = null;
     }

@@ -5,6 +5,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import '../services/video_call_service.dart';
+import '../shared/call_ringing_screen.dart';
 import 'parent_video_call_screen.dart';
 
 class ParentUpcomingAppointments extends StatefulWidget {
@@ -218,11 +219,11 @@ class _ParentUpcomingAppointmentsState
         return;
       }
 
-      _notice('Calling therapist. Waiting for acceptance...');
-
-      // Wait until therapist accepts.
-      await VideoCallService.waitForAcceptance(
-        callId,
+      await CallRingingScreen.waitForOutgoing(
+        context: context,
+        callId: callId,
+        appointment: data,
+        callingTherapist: true,
       );
 
       if (!mounted) return;
@@ -262,6 +263,8 @@ class _ParentUpcomingAppointmentsState
           ),
         ),
       );
+    } on OutgoingCallCancelled {
+      // Existing cleanup cancels the ringing call or ends an accepted one.
     } catch (e) {
       _notice('Unable to join video call: $e');
     } finally {
