@@ -12,10 +12,13 @@ import 'therapist_patients_screen.dart';
 import 'therapist_profile_screen.dart';
 import 'therapist_schedule_screen.dart';
 import 'therapist_ui.dart';
+import 'therapist_tasks_screen.dart';
 import '../config/api_config.dart';
 import '../shared/notification_screen.dart';
 import '../services/notification_service.dart';
 import '../services/video_call_service.dart';
+import '../shared/call_ringing_screen.dart';
+import '../services/call_ringtone_service.dart';
 import '../parent/parent_video_call_screen.dart';
 
 const String kTherapistDashboardApiBaseUrl = ApiConfig.baseUrl;
@@ -122,6 +125,8 @@ class _TherapistDashboardState extends State<TherapistDashboard> {
   Stream<DocumentSnapshot<Map<String, dynamic>>>? _accountStream;
   Stream<DocumentSnapshot<Map<String, dynamic>>>? _profileStream;
   Route<dynamic>? _callRoute;
+  Future<TherapistTaskReport>? _tasksFuture;
+  String? _tasksUid;
 
   bool _canHandleCalls(String uid) =>
       mounted &&
@@ -213,10 +218,17 @@ class _TherapistDashboardState extends State<TherapistDashboard> {
       );
       if (!_canHandleCalls(uid)) return;
       if (!mounted) return;
-      _toast(context, 'Calling parent. Waiting for acceptance...');
-      await VideoCallService.waitForAcceptance(callId);
+      await CallRingingScreen.waitForOutgoing(
+        context: context,
+        callId: callId,
+        appointment: appointment,
+        callingTherapist: false,
+        onRoute: (route) => _callRoute = route,
+      );
       if (!_canHandleCalls(uid)) return;
       await _openAcceptedCall(uid, appointmentId, callId, appointment);
+    } on OutgoingCallCancelled {
+      // The existing finally block cancels or ends the call.
     } catch (error) {
       if (mounted && _canHandleCalls(uid)) {
         _toast(context, 'Unable to join video call: $error');
@@ -246,13 +258,28 @@ class _TherapistDashboardState extends State<TherapistDashboard> {
           call['childId'] != appointment['childId']) {
         return;
       }
-      final current = await VideoCallService.getCall(callId);
-      if (current['status'] != 'ringing' ||
+      final callSnapshot = await FirebaseFirestore.instance.collection('video_calls')
+          .doc(callId).get(const GetOptions(source: Source.server));
+      final current = callSnapshot.data();
+      if (current == null || current['status'] != 'ringing' ||
+          current['receiverId'] != uid || current['callerRole'] != 'parent' ||
+          current['callerId'] != appointment['parentId'] ||
+          appointment['activeCallId'] != callId ||
           !_canHandleCalls(uid) || !mounted) {
         return;
       }
+      final created = current['createdAt'];
+      final end = appointment['endAt'];
+      if (created is! Timestamp || end is! Timestamp) return;
+      final ringingEnd = created.toDate().add(const Duration(seconds: 65));
+      final deadline = ringingEnd.isBefore(end.toDate()) ? ringingEnd : end.toDate();
+      final wait = deadline.difference(DateTime.now());
+      if (wait <= Duration.zero) {
+        await VideoCallService.declineCall(callId);
+        return;
+      }
 
-      final answer = await _askToAccept(callId, appointment);
+      final answer = await _askToAccept(callId, appointment, wait);
       if (!_canHandleCalls(uid)) return;
       if (answer == true) {
         await VideoCallService.acceptCall(callId);
@@ -276,32 +303,21 @@ class _TherapistDashboardState extends State<TherapistDashboard> {
   Future<bool?> _askToAccept(
     String callId,
     Map<String, dynamic> appointment,
+    Duration wait,
   ) async {
     final navigator = Navigator.of(context, rootNavigator: true);
     final parentName = (appointment['parentName'] ?? 'Parent').toString();
     final childName = (appointment['childName'] ?? 'Child').toString();
-    final route = DialogRoute<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) => AlertDialog(
-        icon: const Icon(
-          Icons.video_call_rounded,
-          color: TherapistColors.purple,
-          size: 42,
-        ),
-        title: const Text('Incoming therapy call'),
-        content: Text('$parentName is calling for $childName.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Decline'),
-          ),
-          FilledButton.icon(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            icon: const Icon(Icons.videocam_rounded),
-            label: const Text('Accept'),
-          ),
-        ],
+    final sound = CallRingtone(incoming: true);
+    final route = MaterialPageRoute<bool>(
+      fullscreenDialog: true,
+      builder: (_) => CallRingingScreen(
+        incoming: true,
+        otherName: parentName,
+        otherId: (appointment['parentId'] ?? '').toString(),
+        otherIsTherapist: false,
+        childName: childName,
+        sound: sound,
       ),
     );
     _callRoute = route;
@@ -309,7 +325,7 @@ class _TherapistDashboardState extends State<TherapistDashboard> {
     // Close only this call dialog if the caller cancels or the call expires.
     final subscription = VideoCallService.watchCall(callId).listen(
       (snapshot) {
-        if (!snapshot.metadata.isFromCache &&
+        if (!snapshot.metadata.isFromCache && !snapshot.metadata.hasPendingWrites &&
             (!snapshot.exists || snapshot.data()?['status'] != 'ringing') &&
             route.isActive && navigator.mounted) {
           navigator.removeRoute(route);
@@ -322,7 +338,7 @@ class _TherapistDashboardState extends State<TherapistDashboard> {
         }
       },
     );
-    final timer = Timer(const Duration(seconds: 65), () {
+    final timer = Timer(wait, () {
       if (route.isActive && navigator.mounted) {
         navigator.removeRoute(route);
       }
@@ -331,6 +347,7 @@ class _TherapistDashboardState extends State<TherapistDashboard> {
       return await result;
     } finally {
       timer.cancel();
+      await sound.close();
       await subscription.cancel();
       if (identical(_callRoute, route)) _callRoute = null;
     }
@@ -523,6 +540,10 @@ class _TherapistDashboardState extends State<TherapistDashboard> {
           );
         }
         _syncCallListener(uid);
+        if (_tasksUid != uid || _tasksFuture == null) {
+          _tasksUid = uid;
+          _tasksFuture = _loadTaskReport(uid);
+        }
         return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
           stream: _profileStream,
           builder: (context, profileSnapshot) {
@@ -600,9 +621,9 @@ class _TherapistDashboardState extends State<TherapistDashboard> {
                               subtitle: 'Homework & activities',
                               icon: Icons.assignment_outlined,
                               iconBackground: const Color(0xFFE1F5EE),
-                              onTap: () => _toast(
+                              onTap: () => _open(
                                 context,
-                                'Tasks page will be connected next.',
+                                const TherapistTasksScreen(),
                               ),
                             ),
                             TherapistShortcut(
@@ -671,8 +692,21 @@ class _TherapistDashboardState extends State<TherapistDashboard> {
     ),
   );
 
+  Future<TherapistTaskReport> _loadTaskReport(String uid) {
+    final future = TherapistTasksRepository.load(uid);
+    unawaited(future.then<void>((_) {}, onError: (Object _, StackTrace __) {}));
+    return future;
+  }
+
   void _open(BuildContext context, Widget page) {
-    Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+    Navigator.push<void>(context, MaterialPageRoute<void>(builder: (_) => page))
+        .then((_) {
+      if (!mounted || (page is! TherapistPatientsScreen && page is! TherapistTasksScreen)) return;
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      if (uid != null && uid == _tasksUid) {
+        setState(() => _tasksFuture = _loadTaskReport(uid));
+      }
+    });
   }
 
   void _toast(BuildContext context, String message) {
@@ -806,7 +840,18 @@ class _TherapistDashboardState extends State<TherapistDashboard> {
                         appointmentError ? '—' : '$today',
                         'sessions today',
                       ),
-                      _metric('—', 'pending tasks'),
+                      FutureBuilder<TherapistTaskReport>(
+                        future: _tasksFuture,
+                        builder: (context, snapshot) {
+                          final report = snapshot.connectionState == ConnectionState.done &&
+                                  !snapshot.hasError ? snapshot.data : null;
+                          return _metric(
+                            report == null ? '—' :
+                              '${report.pendingCount}${report.hasUnverified ? '+' : ''}',
+                            'pending tasks',
+                          );
+                        },
+                      ),
                       _metric('—', 'avg. progress'),
                     ],
                   ),
